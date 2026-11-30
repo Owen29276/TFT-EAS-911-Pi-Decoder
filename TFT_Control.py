@@ -44,7 +44,7 @@ def load_config() -> dict:
         'com3_baud':      9600,
         'com3_pin':       '911',
         'com3_cmd_delay': 0.5,
-        'com3_step_delay': 2.0,   # between the steps of a multi-step command (originate)
+        'com3_replay_margin': 2.0,   # extra wait after the TFT replays an announcement
         'log_level':      'INFO',
         'tts_speed':      110,
         'tts_pitch':      35,
@@ -58,7 +58,7 @@ def load_config() -> dict:
         cfg['com3_baud']      = c.getint('control', 'baud',      fallback=cfg['com3_baud'])
         cfg['com3_pin']       = c.get('control',    'pin',       fallback=cfg['com3_pin'])
         cfg['com3_cmd_delay'] = c.getfloat('control', 'cmd_delay', fallback=cfg['com3_cmd_delay'])
-        cfg['com3_step_delay'] = c.getfloat('control', 'step_delay', fallback=cfg['com3_step_delay'])
+        cfg['com3_replay_margin'] = c.getfloat('control', 'replay_margin', fallback=cfg['com3_replay_margin'])
         cfg['log_level']      = c.get('logging',    'log_level', fallback=cfg['log_level'])
         cfg['tts_speed']      = c.getint('tts',     'speed',     fallback=cfg['tts_speed'])
         cfg['tts_pitch']      = c.getint('tts',     'pitch',     fallback=cfg['tts_pitch'])
@@ -149,8 +149,7 @@ class TFTController:
         self.ser    = None
         self.pin    = self.config['com3_pin']
         self.delay  = self.config['com3_cmd_delay']
-        # The TFT changes screens between originate steps; give it time to get there
-        self.step_delay = self.config.get('com3_step_delay', 2.0)
+        self.replay_margin = self.config.get('com3_replay_margin', 2.0)
         # After an announcement recording stops, the TFT replays it and ignores
         # commands until it's done. Track when that replay ends.
         self._rec_started: float | None = None
@@ -271,21 +270,18 @@ class TFTController:
             raise ValueError(f"Unknown event code: {event!r}")
         busy = self._busy_until - time.monotonic()
         if busy > 0:
-            self.logger.info(f"Waiting {busy + self.step_delay:.1f} s for the TFT to finish "
+            self.logger.info(f"Waiting {busy + self.replay_margin:.1f} s for the TFT to finish "
                              "replaying the announcement")
-            time.sleep(busy + self.step_delay)
+            time.sleep(busy + self.replay_margin)
         originate_cmd = '41' if audio == 'p' else '40'
         dtmf_locs = locations.replace(',', '')
-        steps = [("originate", f'*{self.pin}{originate_cmd}#'), ("event", f'*{code}#'),
-                 ("locations", f'*{dtmf_locs}#'), ("duration", f'*{duration}#')]
-        self.logger.info(f"Originating {event} | locations={locations} | duration={duration} | "
-                         f"audio={audio} | {self.step_delay:g}s between steps")
-        for i, (label, cmd) in enumerate(steps, 1):
-            self._send(cmd)
-            # PIN is masked so the log is safe to share
-            self.logger.info(f"  step {i}/4 {label}: {cmd.replace(self.pin, '*' * len(self.pin), 1)}")
-            if i < len(steps):
-                time.sleep(self.step_delay)
+        # All four steps in ONE write. Confirmed on hardware: the TFT accepts
+        # *PIN40# but rejects the event step if it arrives separately (even 0.5 s later).
+        cmd = f'*{self.pin}{originate_cmd}#*{code}#*{dtmf_locs}#*{duration}#'
+        self._send(cmd)
+        # PIN is masked so the log is safe to share
+        self.logger.info(f"Originated {event} | locations={locations} | duration={duration} | "
+                         f"audio={audio} | sent {cmd.replace(self.pin, '*' * len(self.pin), 1)}")
 
     def record_announcement_tts(self, text: str) -> float:
         """

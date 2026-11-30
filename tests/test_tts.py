@@ -37,8 +37,8 @@ class Clock:
     def sleep(self, s): self.sleeps.append(s); self.t += s
 
 
-def make(monkeypatch, espeak=None, aplay=None, step_delay=2.0):
-    t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_step_delay": step_delay})
+def make(monkeypatch, espeak=None, aplay=None, margin=2.0):
+    t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_replay_margin": margin})
     sent, runs = [], []
     clock = Clock()
     sleeps = clock.sleeps
@@ -91,43 +91,44 @@ def test_missing_espeak(monkeypatch):
 
 
 def test_originate_with_tts_waits_for_the_replay(monkeypatch):
-    t, sent, sleeps, _ = make(monkeypatch, espeak=Done(out=wav(9.0)), step_delay=2.0)
+    t, sent, sleeps, _ = make(monkeypatch, espeak=Done(out=wav(9.0)), margin=2.0)
     monkeypatch.setattr(C, "load_location_keys", lambda: {"1": {"name": "Tompkins", "fips": ["036109"]}})
     monkeypatch.setattr(C, "decode_header", lambda same, tz="": "test announcement")
     t.originate_with_tts("DMO", "1", "01")
     i = sent.index("#")                                   # recording stopped here
-    assert sent[i + 1] == "*91541#"                       # then originate with pre-recorded audio
+    assert sent[i + 1].startswith("*91541#")              # then originate with pre-recorded audio
     assert pytest.approx(11.0, abs=0.01) in sleeps        # 9 s replay + 2 s step gap
 
 
 def test_originate_after_manual_recording_waits_for_replay(monkeypatch):
     """VoIP / manual: the replay is as long as the recording window was."""
-    t, sent, sleeps, _ = make(monkeypatch, step_delay=2.0)
+    t, sent, sleeps, _ = make(monkeypatch, margin=2.0)
     t.record_announcement()
     C.time.sleep(12.0)                                    # someone talks for 12 s
     t.stop()
     sleeps.clear()
     t.originate("DMO", "1", "01", audio="p")
-    assert sleeps[0] == pytest.approx(14.0, abs=0.01)     # 12 s replay + 2 s gap, before step 1
-    assert sent[-4] == "*91541#"
+    assert sleeps[0] == pytest.approx(14.0, abs=0.01)     # 12 s replay + 2 s margin, before sending
+    assert sent[-1].startswith("*91541#")
 
 
 def test_no_wait_once_replay_is_over(monkeypatch):
-    t, sent, sleeps, _ = make(monkeypatch, step_delay=2.0)
+    t, sent, sleeps, _ = make(monkeypatch, margin=2.0)
     t.record_announcement(); C.time.sleep(5.0); t.stop()
     C.time.sleep(30.0)                                    # replay long finished
     sleeps.clear()
     t.originate("DMO", "1", "01", audio="n")
-    assert sleeps == [2.0, 2.0, 2.0]                      # only the normal step gaps
+    assert sleeps == []                                   # no replay wait, no gaps between steps
+    assert len(sent) == 1                                 # one write
 
 
-def test_originate_paces_steps_and_masks_pin_in_log(monkeypatch, caplog):
-    t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_step_delay": 3.0})
+def test_originate_sends_all_steps_in_one_write_and_masks_pin(monkeypatch, caplog):
+    t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_replay_margin": 3.0})
     sent, sleeps = [], []
     monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
     monkeypatch.setattr(C.time, "sleep", lambda s: sleeps.append(s))
     with caplog.at_level(logging.INFO, logger="tft_control"):
         t.originate("RWT", "1", "01", audio="n")
-    assert sent == ["*91540#", f"*{C.TFT_EVENTS['RWT']}#", "*1#", "*01#"]
-    assert sleeps == [3.0, 3.0, 3.0]                      # between steps, not after the last
-    assert "915" not in caplog.text and "step 4/4 duration" in caplog.text
+    # confirmed on hardware: separate writes get the event step rejected
+    assert sent == [f"*91540#*{C.TFT_EVENTS['RWT']}#*1#*01#"]
+    assert "915" not in caplog.text and "Originated RWT" in caplog.text
