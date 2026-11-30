@@ -25,6 +25,13 @@ if __name__ == "__main__" and "--set-password" in sys.argv:
     set_password_interactive(Path(__file__).parent / "config.ini")
     sys.exit(0)
 
+import logging
+# Controller logs (each originate, what was sent, the TFT's reply) go to the journal
+_h = logging.StreamHandler(sys.stdout)
+_h.setFormatter(logging.Formatter("[%(name)s] %(levelname)s %(message)s"))
+logging.getLogger("tft_control").addHandler(_h)
+logging.getLogger("tft_control").setLevel(logging.INFO)
+
 from TFT_Control import TFTController, load_location_keys
 from eas_utils import build_same_header, decode_header, fips_table, search_fips, parse_location_keys
 
@@ -375,13 +382,13 @@ def api_originate():
             try:
                 with _tft_lk:
                     text = tft.originate_with_tts(event, locations, duration)
-                return sent({"text": text})
+                return sent({"text": text, "tft_reply": getattr(tft, "last_reply", "")})
             except (ValueError, RuntimeError) as e:
                 return jsonify({"ok": False, "error": str(e)}), 400
             except Exception as e:
                 return jsonify({"ok": False, "error": str(e)}), 500
         resp = _tft_call(lambda: tft.originate(event, locations, duration, d.get("audio", "p")))
-        return sent() if not isinstance(resp, tuple) else resp
+        return sent({"tft_reply": getattr(tft, "last_reply", "")}) if not isinstance(resp, tuple) else resp
 
 @app.route("/api/decode", methods=["POST"])
 def api_decode():

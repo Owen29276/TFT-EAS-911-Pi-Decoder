@@ -301,15 +301,15 @@ async function originateAlert() {
     if (r.ok) {
       const el = document.getElementById('orig-preview-text');
       if (el) { el.textContent = r.text; el.style.display = 'block'; }
-      toast(`${event} originated with TTS`, true);
+      toast(`${event} sent with TTS — TFT replied ${JSON.stringify(r.tft_reply ?? '')}`, true);
     } else { toast(r.error, false); }
   } else if (mode === 'voip') {
     const r = await postOriginate({event, locations:locs, duration:dur, audio:'p', confirm});
-    toast(r.ok ? `${event} originated with VoIP recording` : r.error, r.ok);
+    toast(r.ok ? `${event} sent with VoIP recording — TFT replied ${JSON.stringify(r.tft_reply ?? '')}` : r.error, r.ok);
     if (r.ok && sts) { sts.textContent = 'Idle'; sts.style.color = 'var(--muted)'; }
   } else {
     const r = await postOriginate({event, locations:locs, duration:dur, audio:mode, confirm});
-    toast(r.ok ? `${event} originated` : r.error, r.ok);
+    toast(r.ok ? `${event} sent — TFT replied ${JSON.stringify(r.tft_reply ?? '')}` : r.error, r.ok);
   }
 }
 async function panelOriginate() {
@@ -321,7 +321,7 @@ async function panelOriginate() {
   const confirm = confirmOriginate(event);
   if (!confirm) return;
   const r = await postOriginate({event, locations:locs, duration:dur, audio, confirm});
-  toast(r.ok ? `${event} originated` : r.error, r.ok);
+  toast(r.ok ? `${event} sent — TFT replied ${JSON.stringify(r.tft_reply ?? '')}` : r.error, r.ok);
 }
 async function checkControlStatus() {
   const d = await apiFetch('/api/control/status');

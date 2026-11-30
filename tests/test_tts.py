@@ -131,7 +131,7 @@ def test_originate_sends_all_steps_in_one_write_and_masks_pin(monkeypatch, caplo
         t.originate("RWT", "1", "01", audio="n")
     # confirmed on hardware: separate writes get the event step rejected
     assert sent == [f"*91540#*{C.TFT_EVENTS['RWT']}#*1#*01#"]
-    assert "915" not in caplog.text and "Originated RWT" in caplog.text
+    assert "915" not in caplog.text and "Originate RWT" in caplog.text
 
 
 @pytest.mark.parametrize("given,want", [("1", "1"), ("1,2", "12"), ("1,10", "10"), ("10", "0"),

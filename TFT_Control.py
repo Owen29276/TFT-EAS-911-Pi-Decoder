@@ -150,6 +150,7 @@ class TFTController:
         self.pin    = self.config['com3_pin']
         self.delay  = self.config['com3_cmd_delay']
         self.replay_margin = self.config.get('com3_replay_margin', 2.0)
+        self.last_reply = ""
         # After an announcement recording stops, the TFT replays it and ignores
         # commands until it's done. Track when that replay ends.
         self._rec_started: float | None = None
@@ -192,6 +193,23 @@ class TFTController:
         self.ser.write(cmd.encode('utf-8'))
         self.logger.debug(f"Sent: {cmd!r}")
         time.sleep(self.delay)
+
+    def _read_reply(self, wait: float = 1.5) -> str:
+        """Collect whatever the TFT sends back within `wait` seconds (it answers each
+        command with status digits, e.g. '0' = rejected)."""
+        if not self.ser or not self.ser.is_open:
+            return ""
+        end, data = time.monotonic() + wait, b""
+        while time.monotonic() < end:
+            n = self.ser.in_waiting
+            data += self.ser.read(n) if n else b""
+            time.sleep(0.05)
+        return data.decode("ascii", errors="replace")
+
+    def _discard_input(self) -> None:
+        # Replies nobody read earlier would be mistaken for this command's
+        if self.ser and self.ser.is_open:
+            self.ser.reset_input_buffer()
 
     def send_rwt(self, attention_tone: bool = True) -> None:
         """
@@ -278,10 +296,14 @@ class TFTController:
         # All four steps in ONE write. Confirmed on hardware: the TFT accepts
         # *PIN40# but rejects the event step if it arrives separately (even 0.5 s later).
         cmd = f'*{self.pin}{originate_cmd}#*{code}#*{dtmf_locs}#*{duration}#'
+        self._discard_input()
         self._send(cmd)
+        reply = self._read_reply()
+        self.last_reply = reply
         # PIN is masked so the log is safe to share
-        self.logger.info(f"Originated {event} | locations={locations} | duration={duration} | "
-                         f"audio={audio} | sent {cmd.replace(self.pin, '*' * len(self.pin), 1)}")
+        self.logger.info(f"Originate {event} | locations={locations} | duration={duration} | "
+                         f"audio={audio} | sent {cmd.replace(self.pin, '*' * len(self.pin), 1)} | "
+                         f"TFT replied {reply!r}")
 
     def record_announcement_tts(self, text: str) -> float:
         """
