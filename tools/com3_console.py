@@ -82,6 +82,9 @@ def main():
                     continue
                 mode, ev, keys, dur = parts
                 line = f"*{{PIN}}{mode}#*{ev}#*{keys}#*{dur}#"
+            elif line.startswith("/") and not line.startswith("/raw "):
+                print("  ! unknown command — use /orig, /raw or /quit. Not sent.")
+                continue
             elif line[0] not in "*#/":
                 print("  ! every command starts with * (or is just #) — not sent. "
                       "For an originate use: /orig 40 31 1 01")
