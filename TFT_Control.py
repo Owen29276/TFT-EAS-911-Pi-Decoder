@@ -274,7 +274,7 @@ class TFTController:
                              "replaying the announcement")
             time.sleep(busy + self.replay_margin)
         originate_cmd = '41' if audio == 'p' else '40'
-        dtmf_locs = locations.replace(',', '')
+        dtmf_locs = dtmf_location_keys(locations)
         # All four steps in ONE write. Confirmed on hardware: the TFT accepts
         # *PIN40# but rejects the event step if it arrives separately (even 0.5 s later).
         cmd = f'*{self.pin}{originate_cmd}#*{code}#*{dtmf_locs}#*{duration}#'
@@ -367,6 +367,26 @@ class TFTController:
         # originate() waits for the TFT to finish replaying the announcement
         self.originate(event, locations, duration, audio='p')
         return text
+
+
+def dtmf_location_keys(locations: str) -> str:
+    """'1,2,10' -> '120'. Over COM3 each location key is one digit: keys 1-9 are
+    their number and key 10 is '0' (dondaplayer1/tftcmd). Sending '10' would be
+    read as keys 1 AND 10, so it must be mapped; keys 11-14 can't be sent."""
+    keys = [k.strip() for k in locations.replace(' ', ',').split(',') if k.strip()]
+    if len(keys) == 1 and len(keys[0]) > 2:     # already a digit string like '1269'
+        return keys[0]
+    out = []
+    for k in keys:
+        if k == '10':
+            out.append('0')
+        elif k.isdigit() and 1 <= int(k) <= 9:
+            out.append(k)
+        else:
+            raise ValueError(f"Location key {k!r} can't be sent over COM3 (only keys 1-10)")
+    if not out:
+        raise ValueError("No location keys selected")
+    return ''.join(out)
 
 
 def wav_seconds(data: bytes) -> float:

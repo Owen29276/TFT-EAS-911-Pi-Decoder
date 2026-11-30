@@ -132,3 +132,15 @@ def test_originate_sends_all_steps_in_one_write_and_masks_pin(monkeypatch, caplo
     # confirmed on hardware: separate writes get the event step rejected
     assert sent == [f"*91540#*{C.TFT_EVENTS['RWT']}#*1#*01#"]
     assert "915" not in caplog.text and "Originated RWT" in caplog.text
+
+
+@pytest.mark.parametrize("given,want", [("1", "1"), ("1,2", "12"), ("1,10", "10"), ("10", "0"),
+                                        ("1269", "1269"), ("2, 9", "29")])
+def test_location_keys_to_dtmf(given, want):
+    assert C.dtmf_location_keys(given) == want
+
+
+@pytest.mark.parametrize("bad", ["11", "1,14", "", "x"])
+def test_location_keys_rejected(bad):
+    with pytest.raises(ValueError):
+        C.dtmf_location_keys(bad)
