@@ -282,22 +282,29 @@ class TFTController:
         try:
             espeak = subprocess.Popen(
                 ['espeak', '-s', str(speed), '-p', str(pitch), text, '--stdout'],
-                stdout=subprocess.PIPE
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             aplay = subprocess.Popen(
-                ['aplay', '-D', 'default'],
-                stdin=espeak.stdout
+                ['aplay', '-q', '-D', 'default'],
+                stdin=espeak.stdout, stderr=subprocess.PIPE
             )
-            espeak.stdout.close()
-            aplay.wait()
-            espeak.wait()
-        except FileNotFoundError:
+            espeak.stdout.close()   # type: ignore[union-attr]
+            aplay_err = aplay.communicate()[1] or b""
+            espeak_err = espeak.communicate()[1] or b""
+        except FileNotFoundError as e:
             self.stop()
-            raise RuntimeError("espeak not found — run: sudo apt install espeak")
+            raise RuntimeError(f"{e.filename or 'espeak/aplay'} not found — run: "
+                               "sudo apt install espeak alsa-utils")
 
         time.sleep(0.2)
         self.stop()
-        self.logger.info("TTS announcement recorded successfully")
+        # Don't report success when nothing was played: the TFT would have recorded silence
+        if espeak.returncode != 0:
+            raise RuntimeError(f"espeak failed: {espeak_err.decode(errors='ignore').strip()[-300:]}")
+        if aplay.returncode != 0:
+            raise RuntimeError("Playback to the sound card failed, so the TFT recorded silence: "
+                               f"{aplay_err.decode(errors='ignore').strip()[-300:]}")
+        self.logger.info("TTS announcement played into CH1 and recorded")
 
     def originate_with_tts(self, event: str, locations: str, duration: str) -> str:
         """
