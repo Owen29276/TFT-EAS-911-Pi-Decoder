@@ -6,6 +6,8 @@
 #                            with the TFT's USB adapters passed through)
 
 set -e
+# Never die silently: say where setup stopped and how to resume
+trap 'rc=$?; echo -e "\n  \033[1;31m✘\033[0m  setup.sh stopped at line $LINENO (exit $rc): $BASH_COMMAND" >&2; echo "     Fix the problem above, then re-run: ${RERUN:-bash setup.sh}" >&2' ERR
 
 # macOS requires sed -i '', Linux requires sed -i (no suffix)
 SED_INPLACE=(-i)
@@ -28,7 +30,6 @@ err()  { echo -e "  ${RED}✘${RESET}  $1"; }
 step() { echo -e "\n${BOLD}[$1]${RESET} $2"; }
 ask()  { read -rp "  $(echo -e "${CYAN}→${RESET}  $1")" "$2"; }
 
-# Set "key = value" inside one [section] of an ini file without touching comments
 ensure_config() {  # dir — create config.ini from the template on first install
     if [ ! -f "$1/config.ini" ]; then
         cp "$1/config.example.ini" "$1/config.ini"
@@ -39,6 +40,7 @@ ensure_config() {  # dir — create config.ini from the template on first instal
     fi
 }
 
+# Set "key = value" inside one [section] of an ini file without touching comments
 ini_set() {  # file section key value
     sed "${SED_INPLACE[@]}" "/^\[$2\]/,/^\[/ s|^$3 *=.*|$3 = $4|" "$1"
 }
@@ -359,7 +361,10 @@ if $DEPLOY; then
 
     step "4b" "Configuring serial ports"
     echo ""
-    SERIAL_DEVS=($(ls /dev/ttyUSB* /dev/ttyACM* /dev/ttyS0 2>/dev/null))
+    # Glob, not ls: under set -e a non-matching pattern (no ttyACM*) made ls fail and
+    # silently ended setup here, before the services were created
+    SERIAL_DEVS=()
+    for p in /dev/ttyUSB* /dev/ttyACM* /dev/ttyS0; do [ -e "$p" ] && SERIAL_DEVS+=("$p"); done
     if [ -e /dev/tft911-data ] && [ -e /dev/tft911-cmd ]; then
         ok "Using stable names /dev/tft911-data and /dev/tft911-cmd from step 3b"
     elif [ ${#SERIAL_DEVS[@]} -eq 0 ]; then
