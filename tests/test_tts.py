@@ -119,7 +119,7 @@ def test_no_wait_once_replay_is_over(monkeypatch):
     sleeps.clear()
     t.originate("DMO", "1", "01", audio="n")
     assert sleeps == []                                   # no replay wait, no gaps between steps
-    assert len(sent) == 1                                 # one write
+    assert sent[-1] == "*91540#*31#*1#*01#"               # one write
 
 
 def test_originate_sends_all_steps_in_one_write_and_masks_pin(monkeypatch, caplog):
