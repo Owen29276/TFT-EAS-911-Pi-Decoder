@@ -17,6 +17,7 @@ so it never has to appear on screen or in your shell history:
     *01#          duration 15 min (step 4)
     #             stop / cancel
     /raw *{PIN}40#  send it one character at a time (like keypad presses)
+    /orig 40 31 1 01   originate in one write: *{PIN}40#*31#*1#*01#
     /quit
 
 WARNING: a completed originate goes out J101 like any alert. Use DMO or RWT and
@@ -73,6 +74,18 @@ def main():
                 continue
             if line in ("/quit", "/q", "quit", "exit"):
                 break
+            if line.startswith("/orig"):
+                # /orig 40 31 1 01  ->  *PIN40#*31#*1#*01#  (one write, can't drop a *)
+                parts = line.split()[1:]
+                if len(parts) != 4 or not all(x.isdigit() for x in parts):
+                    print("  usage: /orig <40|41> <event#> <keys> <duration>   e.g. /orig 40 31 1 01")
+                    continue
+                mode, ev, keys, dur = parts
+                line = f"*{{PIN}}{mode}#*{ev}#*{keys}#*{dur}#"
+            elif line[0] not in "*#/":
+                print("  ! every command starts with * (or is just #) — not sent. "
+                      "For an originate use: /orig 40 31 1 01")
+                continue
             raw = line.startswith("/raw ")
             cmd = (line[5:] if raw else line).replace("{PIN}", pin)
             shown = (line[5:] if raw else line)
