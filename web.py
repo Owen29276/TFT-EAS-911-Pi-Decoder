@@ -5,7 +5,7 @@ Complete browser interface: live alert feed · TFT remote control ·
 PTT audio streaming · real-time log tail · config editor.
 """
 
-import json, os, sys, struct, threading, subprocess
+import json, os, sys, struct, threading, subprocess, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,7 +32,7 @@ _h.setFormatter(logging.Formatter("[%(name)s] %(levelname)s %(message)s"))
 logging.getLogger("tft_control").addHandler(_h)
 logging.getLogger("tft_control").setLevel(logging.INFO)
 
-from TFT_Control import TFTController, load_location_keys
+from TFT_Control import TFTController, load_location_keys, AUDIO_TAIL_S
 from eas_utils import build_same_header, decode_header, fips_table, search_fips, parse_location_keys
 
 
@@ -559,7 +559,7 @@ def on_rec_start():
         return
     try:
         with _tft_lk:
-            tft.record_announcement()
+            tft.record_voice()      # the slot a pre-recorded originate airs
     except Exception as e:
         socketio.emit('rec_error', {'error': str(e)})
         return
@@ -590,10 +590,13 @@ def on_rec_chunk(samples):
 def on_rec_stop():
     global _rec_proc
     with _rec_lk:
-        if _rec_proc:
-            try: _rec_proc.stdin.close()
-            except: pass
-            _rec_proc = None
+        proc, _rec_proc = _rec_proc, None
+    if proc:
+        try: proc.stdin.close()
+        except: pass
+        try: proc.wait(timeout=10)       # let aplay finish what it has
+        except Exception: pass
+        time.sleep(AUDIO_TAIL_S)         # sound card buffer still playing into CH1
     if tft_ok():
         try:
             with _tft_lk: tft.stop()

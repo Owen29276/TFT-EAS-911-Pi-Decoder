@@ -60,10 +60,11 @@ def test_wav_seconds_handles_normal_and_streamed_headers():
 
 
 def test_tts_records_plays_and_returns_length(monkeypatch):
-    t, sent, _, runs = make(monkeypatch)
+    t, sent, sleeps, runs = make(monkeypatch)
     assert t.record_announcement_tts("test") == pytest.approx(4.0, abs=0.01)
-    assert sent == ["*91521#", "#"]                       # record announcement, then stop
+    assert sent == ["*91509#", "#"]                       # voice message (what 41 airs), then stop
     assert runs[1][0] == "aplay" and runs[1][1] == wav(4.0)   # exactly the rendered speech
+    assert C.AUDIO_TAIL_S in sleeps                       # sound-card buffer drains before stop
 
 
 def test_playback_failure_is_an_error_and_tft_still_stopped(monkeypatch):

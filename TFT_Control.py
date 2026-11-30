@@ -243,9 +243,13 @@ class TFTController:
         self.logger.info("Reboot command sent")
 
     def record_voice(self) -> None:
-        """Start recording a voice message from CH1. Call stop() when done."""
+        """Start recording the voice message from CH1. Call stop() when done.
+
+        This is the recording a pre-recorded originate (*PIN41#) puts on air —
+        confirmed on hardware. The announcement slot (21/22) is NOT aired by 41."""
         self._send(f'*{self.pin}09#')
-        self.logger.info("Recording voice from CH1")
+        self._rec_started = time.monotonic()
+        self.logger.info("Recording voice message from CH1")
 
     def play_voice(self) -> None:
         """Play back the recorded voice message. Call stop() when done."""
@@ -253,7 +257,8 @@ class TFTController:
         self.logger.info("Playing voice message")
 
     def record_announcement(self) -> None:
-        """Start recording the announcement from CH1. Call stop() when done."""
+        """Start recording the front-panel announcement from CH1. Call stop() when done.
+        Not used by remote originate — see record_voice()."""
         self._send(f'*{self.pin}21#')
         self._rec_started = time.monotonic()
         self.logger.info("Recording announcement from CH1")
@@ -335,8 +340,9 @@ class TFTController:
             raise RuntimeError(f"espeak failed: {spoken.stderr.decode(errors='ignore').strip()[-300:]}")
         seconds = wav_seconds(spoken.stdout)
 
-        # Start TFT recording, play the speech into CH1, stop
-        self.record_announcement()
+        # Start TFT recording, play the speech into CH1, stop.
+        # Voice-message slot: that's what *PIN41# airs (the announcement slot isn't).
+        self.record_voice()
         time.sleep(0.3)
         try:
             played = subprocess.run(['aplay', '-q', '-D', 'default'], input=spoken.stdout,
@@ -344,7 +350,9 @@ class TFTController:
         except FileNotFoundError:
             self.stop()
             raise RuntimeError("aplay not found — run: sudo apt install alsa-utils")
-        time.sleep(0.2)
+        # aplay returns before the sound card's buffer (~2 s) has played out;
+        # stopping now cut off the last words on hardware
+        time.sleep(AUDIO_TAIL_S)
         self.stop()
         # We know the exact length, so use it rather than the measured window
         self._busy_until = time.monotonic() + seconds
@@ -395,6 +403,11 @@ class TFTController:
         # originate() waits for the TFT to finish replaying the announcement
         self.originate(event, locations, duration, audio='p')
         return text
+
+
+# Extra time after aplay exits before stopping a TFT recording: the USB sound
+# card still has up to ~2 s of buffered audio to play into CH1.
+AUDIO_TAIL_S = 2.5
 
 
 def dtmf_location_keys(locations: str) -> str:
