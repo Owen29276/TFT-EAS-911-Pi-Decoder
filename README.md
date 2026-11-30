@@ -51,7 +51,7 @@ TFT must have **Menu 19 (PC/DTMF Interface)** enabled with a PIN configured.
 
 ## Web Dashboard
 
-Access at `http://<pi-ip>:5000` after setup and sign in with the dashboard password.
+Access at `https://<pi-ip>:5000` after setup and sign in with the dashboard password. The certificate is self-signed (`tools/make_cert.sh`, run by setup), so accept the browser warning once. HTTPS is required for the browser microphone (PTT, browser recording); without a certificate the dashboard falls back to `http://`.
 
 ### Security
 

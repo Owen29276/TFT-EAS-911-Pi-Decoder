@@ -140,7 +140,7 @@ sudo journalctl -u tft911-eas -n 30         # "Opened /dev/tft911-data @ 1200 ba
                                             # "Audio recording from ALSA device ...", "MQTT connected"
 ```
 
-Then open `http://<vm-ip>:5000`, log in, and check that the control status shows
+Then open `https://<vm-ip>:5000` (accept the self-signed certificate once), log in, and check that the control status shows
 COM3 connected. Send a test RWT from the Panel page, or wait for the next weekly
 test, and confirm all of these:
 
