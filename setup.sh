@@ -169,8 +169,27 @@ setup_audio_device() {
     if ! $IS_PI; then
         # A VM has no other sound device: make the USB card the default so TTS,
         # browser PTT and VoIP recordings (aplay) go out to TFT CH1.
-        printf 'defaults.pcm.card %s\ndefaults.ctl.card %s\n' "$card" "$card" | sudo tee /etc/asound.conf > /dev/null
-        ok "Default playback → $card (/etc/asound.conf)"
+        # Note: "defaults.pcm.card <name>" is invalid — alsa.conf defines that key as an
+        # integer, so a card *name* there breaks every ALSA program. Override the
+        # default PCM/ctl instead; names (unlike indexes) survive reboots.
+        sudo tee /etc/asound.conf > /dev/null <<ASOUNDEOF
+# Written by TFT EAS 911 setup.sh — default audio device = USB sound card
+pcm.!default {
+    type plug
+    slave.pcm "hw:CARD=$card,DEV=0"
+}
+ctl.!default {
+    type hw
+    card $card
+}
+ASOUNDEOF
+        # ALSA prints "ALSA lib ..." when it can't parse its config (exit code isn't reliable)
+        if ! aplay -L 2>&1 >/dev/null | grep -q "ALSA lib"; then
+            ok "Default playback → $card (/etc/asound.conf)"
+        else
+            warn "ALSA rejected /etc/asound.conf — removing it; set the playback device by hand"
+            sudo rm -f /etc/asound.conf
+        fi
     fi
 
     ask "Enable alert audio capture now? (Y/n): " EN_AUDIO
