@@ -610,4 +610,7 @@ if __name__ == "__main__":
     threading.Thread(target=start_watchdog,  daemon=True).start()
     threading.Thread(target=start_log_stream, daemon=True).start()
     print(f"EAS Monitor starting on http://{CONFIG['web_host']}:{CONFIG['web_port']}")
-    socketio.run(app, host=CONFIG['web_host'], port=CONFIG['web_port'], debug=False)
+    # Werkzeug's threaded server is fine for a single-user LAN dashboard behind a
+    # login; Flask-SocketIO refuses it under systemd (no TTY) unless told so.
+    socketio.run(app, host=CONFIG['web_host'], port=CONFIG['web_port'], debug=False,
+                 allow_unsafe_werkzeug=True)
