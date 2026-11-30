@@ -130,7 +130,7 @@
         <button class="panel-btn" onclick="panelCall('/api/control/voice/play','Playing voice…')"><span class="icon">▶</span><span>Play Alert Audio</span><span class="lbl">11#</span></button>
         <button class="panel-btn" onclick="panelCall('/api/control/announcement/record','Recording announcement…')"><span class="icon">📢</span><span>Rec Announcement</span><span class="lbl">21# · front panel only</span></button>
         <button class="panel-btn" onclick="panelCall('/api/control/announcement/play','Playing announcement…')"><span class="icon">▶</span><span>Play Announcement</span><span class="lbl">22#</span></button>
-        <button class="panel-btn" onclick="panelCall('/api/control/patch','Live patch active…')"><span class="icon">🔗</span><span>Live Patch</span><span class="lbl">20# · Mon1 → main out</span></button>
+        <button class="panel-btn" id="patch-btn" onclick="togglePatch()"><span class="icon">🔗</span><span id="patch-btn-title">Live Patch</span><span class="lbl" id="patch-btn-lbl">20# · CH1 → on air</span></button>
         <button class="panel-btn w" onclick="panelCall('/api/control/stop','Stop sent.')"><span class="icon">⏹</span><span>Stop</span><span class="lbl"># · end operation</span></button>
       </div>
 

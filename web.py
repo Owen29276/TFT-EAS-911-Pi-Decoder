@@ -45,6 +45,7 @@ def _load_web_config() -> dict:
         'web_port':    5000,
         'web_host':    '0.0.0.0',
         'serial_port': '/dev/ttyUSB0',
+        'patch_max_minutes': 5.0,   # live patch turns itself off after this
         # HTTPS: browsers only allow the microphone (PTT / browser recording) on
         # secure pages. Used when both files exist — create with tools/make_cert.sh
         'tls_cert':    'certs/dashboard.crt',
@@ -57,6 +58,8 @@ def _load_web_config() -> dict:
         cfg['web_port']    = c.getint('web',  'port',       fallback=cfg['web_port'])
         cfg['web_host']    = c.get('web',     'host',       fallback=cfg['web_host'])
         cfg['serial_port'] = c.get('serial',  'port',       fallback=cfg['serial_port'])
+        cfg['patch_max_minutes'] = c.getfloat('control', 'patch_max_minutes',
+                                              fallback=cfg['patch_max_minutes'])
         cfg['tls_cert']    = c.get('web',     'tls_cert',   fallback=cfg['tls_cert'])
         cfg['tls_key']     = c.get('web',     'tls_key',    fallback=cfg['tls_key'])
     cfg['alerts_dir'] = resolve_path(cfg['alerts_dir'])
@@ -293,7 +296,50 @@ def api_logs():
 @app.route("/api/control/status")
 def api_control_status():
     ok = tft_ok()
-    return jsonify({"connected": ok, "error": "" if ok else _tft_last_error})
+    return jsonify({"connected": ok, "error": "" if ok else _tft_last_error, **_patch_state()})
+
+
+# ── live patch: on air until stopped, so it gets a hard time limit ──────────
+
+_patch_timer: threading.Timer | None = None
+
+def _patch_state() -> dict:
+    since = getattr(tft, "patch_since", None) if tft else None
+    if since is None:
+        return {"patch_active": False, "patch_remaining": 0}
+    left = CONFIG['patch_max_minutes'] * 60 - (time.monotonic() - since)
+    return {"patch_active": True, "patch_remaining": max(0, int(left))}
+
+def _emit_patch_state() -> None:
+    socketio.emit("patch_state", _patch_state())
+
+def _arm_patch_limit() -> None:
+    """(Re)start the auto-off timer for the live patch that just began."""
+    global _patch_timer
+    if _patch_timer:
+        _patch_timer.cancel()
+    _patch_timer = threading.Timer(CONFIG['patch_max_minutes'] * 60, _patch_timeout)
+    _patch_timer.daemon = True
+    _patch_timer.start()
+    _emit_patch_state()
+
+def _disarm_patch_limit() -> None:
+    global _patch_timer
+    if _patch_timer:
+        _patch_timer.cancel()
+        _patch_timer = None
+    _emit_patch_state()
+
+def _patch_timeout() -> None:
+    try:
+        with _tft_lk:
+            if tft and tft.patch_since is not None:
+                tft.stop()
+                audit.log("patch_auto_off", {"minutes": CONFIG['patch_max_minutes']})
+                socketio.emit("patch_auto_off", {"minutes": CONFIG['patch_max_minutes']})
+    except Exception as e:
+        print(f"[web] live patch auto-off failed: {e}", file=sys.stderr)
+    _emit_patch_state()
 
 @app.route("/api/control/reconnect", methods=["POST"])
 def api_reconnect():
@@ -343,7 +389,9 @@ def api_eom():
 
 @app.route("/api/control/stop", methods=["POST"])
 def api_stop():
-    return _tft_call(lambda: tft.stop())
+    resp = _tft_call(lambda: tft.stop())
+    _disarm_patch_limit()
+    return resp
 
 @app.route("/api/control/reboot", methods=["POST"])
 def api_reboot():
@@ -367,7 +415,10 @@ def api_ann_play():
 
 @app.route("/api/control/patch", methods=["POST"])
 def api_patch():
-    return _tft_call(lambda: tft.live_patch())
+    resp = _tft_call(lambda: tft.live_patch())
+    if not isinstance(resp, tuple):
+        _arm_patch_limit()
+    return resp
 
 @app.route("/api/control/announce", methods=["POST"])
 def api_announce():
@@ -539,6 +590,7 @@ def on_ptt_start():
     try:
         with _tft_lk:
             tft.live_patch()
+        _arm_patch_limit()          # a stuck PTT can't stay on air forever either
     except Exception as e:
         socketio.emit('ptt_error', {'error': str(e)})
         return
@@ -579,6 +631,7 @@ def on_ptt_stop():
         try:
             with _tft_lk: tft.stop()
         except: pass
+    _disarm_patch_limit()
 
 
 # ── VoIP announcement recording ────────────────────────────────────────────

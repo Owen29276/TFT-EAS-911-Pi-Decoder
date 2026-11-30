@@ -347,3 +347,36 @@ def test_tls_context_defers_handshake(tmp_path):
     conn.settimeout(5)
     assert conn.recv(2) == b"hi"                              # handshake happens on first read
     conn.close(); th.join(5); srv.close()
+
+
+def test_live_patch_has_auto_off(client, monkeypatch):
+    """The patch stays on air until stopped, so the server enforces a limit."""
+    import TFT_Control as C
+    login(client)
+    t = C.TFTController(config={**C.load_config(), "com3_pin": "915"})
+    sent = []
+    monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
+    monkeypatch.setattr(web, "tft", t)
+    monkeypatch.setattr(web, "tft_ok", lambda: True)
+    monkeypatch.setitem(web.CONFIG, "patch_max_minutes", 0.01)          # 0.6 s
+    assert client.post("/api/control/patch", headers=ORIGIN).status_code == 200
+    st = client.get("/api/control/status").get_json()
+    assert st["patch_active"] and 0 <= st["patch_remaining"] <= 1
+    import time; time.sleep(1.2)
+    assert sent == ["*91520#", "#"]                                    # turned itself off
+    assert client.get("/api/control/status").get_json()["patch_active"] is False
+
+
+def test_stop_cancels_patch_limit(client, monkeypatch):
+    import TFT_Control as C
+    login(client)
+    t = C.TFTController(config={**C.load_config(), "com3_pin": "915"})
+    sent = []
+    monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
+    monkeypatch.setattr(web, "tft", t)
+    monkeypatch.setattr(web, "tft_ok", lambda: True)
+    monkeypatch.setitem(web.CONFIG, "patch_max_minutes", 0.01)
+    client.post("/api/control/patch", headers=ORIGIN)
+    client.post("/api/control/stop", headers=ORIGIN)
+    import time; time.sleep(1.0)
+    assert sent == ["*91520#", "#"]                                    # no second stop from the timer

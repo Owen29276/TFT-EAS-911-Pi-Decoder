@@ -151,6 +151,7 @@ class TFTController:
         self.delay  = self.config['com3_cmd_delay']
         self.replay_margin = self.config.get('com3_replay_margin', 2.0)
         self.last_reply = ""
+        self.patch_since: float | None = None   # monotonic start of a live patch
         # After an announcement recording stops, the TFT replays it and ignores
         # commands until it's done. Track when that replay ends.
         self._rec_started: float | None = None
@@ -230,6 +231,7 @@ class TFTController:
     def stop(self) -> None:
         """Stop the current operation (recording, playback, live patch)."""
         self._send('#')
+        self.patch_since = None
         if self._rec_started is not None:
             now = time.monotonic()
             # The replay lasts as long as the recording did
@@ -269,8 +271,10 @@ class TFTController:
         self.logger.info("Playing announcement")
 
     def live_patch(self) -> None:
-        """Patch CH1 audio live through main output. Call stop() when done."""
+        """Patch CH1 audio live through main output (on-air relay closes).
+        Stays on until stop() — callers should enforce a time limit."""
         self._send(f'*{self.pin}20#')
+        self.patch_since = time.monotonic()
         self.logger.info("Live patch active")
 
     def originate(self, event: str, locations: str, duration: str, audio: str = 'p') -> None:

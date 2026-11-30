@@ -327,6 +327,7 @@ async function panelOriginate() {
 async function checkControlStatus() {
   const d = await apiFetch('/api/control/status');
   if (!d) return;
+  renderPatch(d);
   const el = document.getElementById('control-status');
   if (el) el.innerHTML = d.connected
     ? '<span style="color:var(--success)">● COM3 connected</span>'
@@ -651,3 +652,33 @@ function micAvailable() {
   toast(msg, false);
   return false;
 }
+
+// ── Live patch: a toggle with a countdown; the server turns it off at the limit ──
+let _patchActive = false, _patchEnds = 0, _patchTick = null;
+function renderPatch(d) {
+  _patchActive = !!d.patch_active;
+  _patchEnds = Date.now() + (d.patch_remaining || 0) * 1000;
+  const btn = document.getElementById('patch-btn');
+  if (!btn) return;
+  btn.classList.toggle('on-air', _patchActive);
+  document.getElementById('patch-btn-title').textContent = _patchActive ? '● ON AIR — Stop Patch' : 'Live Patch';
+  if (_patchTick) { clearInterval(_patchTick); _patchTick = null; }
+  const lbl = document.getElementById('patch-btn-lbl');
+  if (!_patchActive) { lbl.textContent = '20# · CH1 → on air'; return; }
+  const tick = () => {
+    const s = Math.max(0, Math.round((_patchEnds - Date.now()) / 1000));
+    lbl.textContent = `auto-off in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  tick(); _patchTick = setInterval(tick, 1000);
+}
+async function togglePatch() {
+  if (_patchActive) {
+    const r = await post('/api/control/stop');
+    toast(r.ok ? 'Live patch off' : r.error, r.ok);
+  } else {
+    const r = await post('/api/control/patch');
+    toast(r.ok ? 'Live patch ON AIR — CH1 is going out' : r.error, r.ok);
+  }
+}
+socket.on('patch_state', renderPatch);
+socket.on('patch_auto_off', d => toast(`Live patch turned itself off after ${d.minutes} min`, false));
