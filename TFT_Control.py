@@ -293,12 +293,18 @@ class TFTController:
             time.sleep(busy + self.replay_margin)
         originate_cmd = '41' if audio == 'p' else '40'
         dtmf_locs = dtmf_location_keys(locations)
-        # All four steps in ONE write. Confirmed on hardware: the TFT accepts
-        # *PIN40# but rejects the event step if it arrives separately (even 0.5 s later).
-        cmd = f'*{self.pin}{originate_cmd}#*{code}#*{dtmf_locs}#*{duration}#'
+        # Only the first step starts with '*'. A '*' starts a new PIN command, so
+        # '*31#' after '*PIN40#' is read as a wrong PIN and rejected (reply '0').
+        # Probed on hardware: *PIN40# -> 2, 31# -> 2, 1# -> 22. (tftcmd's '*' on every
+        # step does not work on this firmware.) Each step waits for the TFT's reply.
+        steps = [f'*{self.pin}{originate_cmd}#', f'{code}#', f'{dtmf_locs}#', f'{duration}#']
+        cmd = ''.join(steps)
         self._discard_input()
-        self._send(cmd)
-        reply = self._read_reply()
+        replies = []
+        for step in steps:
+            self._send(step)
+            replies.append(self._read_reply(wait=1.0))
+        reply = '|'.join(replies)
         self.last_reply = reply
         # PIN is masked so the log is safe to share
         self.logger.info(f"Originate {event} | locations={locations} | duration={duration} | "

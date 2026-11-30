@@ -96,7 +96,7 @@ def test_originate_with_tts_waits_for_the_replay(monkeypatch):
     monkeypatch.setattr(C, "decode_header", lambda same, tz="": "test announcement")
     t.originate_with_tts("DMO", "1", "01")
     i = sent.index("#")                                   # recording stopped here
-    assert sent[i + 1].startswith("*91541#")              # then originate with pre-recorded audio
+    assert sent[i + 1] == "*91541#"                       # then originate with pre-recorded audio
     assert pytest.approx(11.0, abs=0.01) in sleeps        # 9 s replay + 2 s step gap
 
 
@@ -109,7 +109,7 @@ def test_originate_after_manual_recording_waits_for_replay(monkeypatch):
     sleeps.clear()
     t.originate("DMO", "1", "01", audio="p")
     assert sleeps[0] == pytest.approx(14.0, abs=0.01)     # 12 s replay + 2 s margin, before sending
-    assert sent[-1].startswith("*91541#")
+    assert sent[-4:] == ["*91541#", "31#", "1#", "01#"]
 
 
 def test_no_wait_once_replay_is_over(monkeypatch):
@@ -119,18 +119,18 @@ def test_no_wait_once_replay_is_over(monkeypatch):
     sleeps.clear()
     t.originate("DMO", "1", "01", audio="n")
     assert sleeps == []                                   # no replay wait, no gaps between steps
-    assert sent[-1] == "*91540#*31#*1#*01#"               # one write
+    assert sent[-4:] == ["*91540#", "31#", "1#", "01#"]   # only the first step has *
 
 
-def test_originate_sends_all_steps_in_one_write_and_masks_pin(monkeypatch, caplog):
+def test_originate_star_only_on_first_step_and_masks_pin(monkeypatch, caplog):
     t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_replay_margin": 3.0})
     sent, sleeps = [], []
     monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
     monkeypatch.setattr(C.time, "sleep", lambda s: sleeps.append(s))
     with caplog.at_level(logging.INFO, logger="tft_control"):
         t.originate("RWT", "1", "01", audio="n")
-    # confirmed on hardware: separate writes get the event step rejected
-    assert sent == [f"*91540#*{C.TFT_EVENTS['RWT']}#*1#*01#"]
+    # probed on hardware: a '*' on later steps is read as a new (wrong-PIN) command
+    assert sent == ["*91540#", f"{C.TFT_EVENTS['RWT']}#", "1#", "01#"]
     assert "915" not in caplog.text and "Originate RWT" in caplog.text
 
 
