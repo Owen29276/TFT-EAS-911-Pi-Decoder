@@ -367,6 +367,14 @@ if $DEPLOY; then
     fi
 
     ensure_config "$INSTALL_PATH"
+    # HTTPS: browsers only allow the microphone (PTT, browser recording) on secure pages
+    if [ ! -f "$INSTALL_PATH/certs/dashboard.crt" ]; then
+        if bash "$INSTALL_PATH/tools/make_cert.sh" >/dev/null 2>&1; then
+            ok "HTTPS certificate created (certs/) — the dashboard is now https://"
+        else
+            warn "Couldn't create an HTTPS certificate (is openssl installed?) — dashboard stays http://, browser mic won't work"
+        fi
+    fi
 
     step "3b" "Serial port names"
     setup_serial_names
@@ -533,7 +541,11 @@ SVCEOF
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
     echo ""
     echo -e "  ${BOLD}Next: finish station setup in the browser${RESET}"
-    echo "    http://$HOST_IP:5000  →  log in  →  Settings"
+    if [ -f "$INSTALL_PATH/certs/dashboard.crt" ]; then
+        echo "    https://$HOST_IP:5000  →  accept the certificate warning once  →  log in  →  Settings"
+    else
+        echo "    http://$HOST_IP:5000  →  log in  →  Settings"
+    fi
     echo "    (callsign, home county, COM3 PIN, location keys)"
     echo ""
     echo -e "  ${BOLD}Alert files${RESET}"

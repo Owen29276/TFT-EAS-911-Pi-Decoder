@@ -244,6 +244,7 @@ function toggleVoipRec() { if (_recActive) stopVoipRec(); else startVoipRec(); }
 async function startVoipRec() {
   if (_recActive) return;
   try {
+    if (!micAvailable()) return;
     _recStream = await navigator.mediaDevices.getUserMedia({audio: true});
     _recCtx    = new AudioContext({sampleRate: 44100});
     const src  = _recCtx.createMediaStreamSource(_recStream);
@@ -345,6 +346,7 @@ let _pttActive = false, _pttCtx = null, _pttStream = null, _pttProc = null;
 async function startPTT() {
   if (_pttActive) return;
   try {
+    if (!micAvailable()) return;
     _pttStream = await navigator.mediaDevices.getUserMedia({audio:true, video:false});
     _pttCtx    = new (window.AudioContext || window.webkitAudioContext)({sampleRate: 44100});
     const src  = _pttCtx.createMediaStreamSource(_pttStream);
@@ -638,3 +640,14 @@ document.addEventListener('click', () => {
 });
 
 loadLocationKeys();
+
+// Browsers only expose the microphone on HTTPS pages (or localhost)
+function micAvailable() {
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) return true;
+  const msg = window.isSecureContext
+    ? 'This browser has no microphone access.'
+    : 'The microphone only works over HTTPS. On the server run: bash tools/make_cert.sh, '
+      + 'restart the dashboard, then open https://' + location.host;
+  toast(msg, false);
+  return false;
+}

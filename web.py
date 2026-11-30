@@ -45,6 +45,10 @@ def _load_web_config() -> dict:
         'web_port':    5000,
         'web_host':    '0.0.0.0',
         'serial_port': '/dev/ttyUSB0',
+        # HTTPS: browsers only allow the microphone (PTT / browser recording) on
+        # secure pages. Used when both files exist — create with tools/make_cert.sh
+        'tls_cert':    'certs/dashboard.crt',
+        'tls_key':     'certs/dashboard.key',
     }
     if CONFIG_PATH.exists():
         c = read_config(CONFIG_PATH)
@@ -53,9 +57,20 @@ def _load_web_config() -> dict:
         cfg['web_port']    = c.getint('web',  'port',       fallback=cfg['web_port'])
         cfg['web_host']    = c.get('web',     'host',       fallback=cfg['web_host'])
         cfg['serial_port'] = c.get('serial',  'port',       fallback=cfg['serial_port'])
+        cfg['tls_cert']    = c.get('web',     'tls_cert',   fallback=cfg['tls_cert'])
+        cfg['tls_key']     = c.get('web',     'tls_key',    fallback=cfg['tls_key'])
     cfg['alerts_dir'] = resolve_path(cfg['alerts_dir'])
     cfg['log_dir']    = resolve_path(cfg['log_dir'])
+    cfg['tls_cert']   = resolve_path(cfg['tls_cert'])
+    cfg['tls_key']    = resolve_path(cfg['tls_key'])
     return cfg
+
+
+def tls_context(cfg: dict):
+    """(cert, key) if both exist, else None (plain HTTP)."""
+    if os.path.isfile(cfg['tls_cert']) and os.path.isfile(cfg['tls_key']):
+        return (cfg['tls_cert'], cfg['tls_key'])
+    return None
 
 CONFIG   = _load_web_config()
 JSONL    = os.path.join(CONFIG['alerts_dir'], "events.jsonl")
@@ -656,8 +671,15 @@ if __name__ == "__main__":
     os.makedirs(CONFIG['alerts_dir'], exist_ok=True)
     threading.Thread(target=start_watchdog,  daemon=True).start()
     threading.Thread(target=start_log_stream, daemon=True).start()
-    print(f"EAS Monitor starting on http://{CONFIG['web_host']}:{CONFIG['web_port']}")
+    tls = tls_context(CONFIG)
+    if tls:
+        app.config["SESSION_COOKIE_SECURE"] = True
+    else:
+        print("[web] No TLS certificate — serving plain HTTP. The browser microphone (PTT, "
+              "browser recording) only works over HTTPS: run  bash tools/make_cert.sh")
+    scheme = "https" if tls else "http"
+    print(f"EAS Monitor starting on {scheme}://{CONFIG['web_host']}:{CONFIG['web_port']}")
     # Werkzeug's threaded server is fine for a single-user LAN dashboard behind a
     # login; Flask-SocketIO refuses it under systemd (no TTY) unless told so.
     socketio.run(app, host=CONFIG['web_host'], port=CONFIG['web_port'], debug=False,
-                 allow_unsafe_werkzeug=True)
+                 allow_unsafe_werkzeug=True, **({"ssl_context": tls} if tls else {}))

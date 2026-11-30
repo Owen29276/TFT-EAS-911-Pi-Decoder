@@ -12,3 +12,4 @@ CONTEXT.md
 secrets.ini
 .claude/
 config.ini
+certs/
