@@ -362,6 +362,11 @@ def api_originate():
         return jsonify({"ok": False, "error": "event code required"}), 400
     if not locations:
         return jsonify({"ok": False, "error": "location keys required"}), 400
+    if str(d.get("audio", "")).lower() == "l":
+        # *PIN40# sends EOM right after the attention tone (tested) — there is no
+        # window for live audio, so this would silently send an alert with none
+        return jsonify({"ok": False, "error": "Live audio isn't possible with the TFT's remote "
+                        "originate. Use 'Record via browser mic' — it airs your recording."}), 400
     # Typed confirmation: the client must echo the event code back
     if str(d.get("confirm", "")).strip().upper() != event:
         return jsonify({"ok": False, "error": "Confirmation did not match event code — not sent"}), 400
@@ -535,10 +540,13 @@ def on_ptt_chunk(samples):
 def on_ptt_stop():
     global _ptt_proc
     with _ptt_lk:
-        if _ptt_proc:
-            try: _ptt_proc.stdin.close()
-            except: pass
-            _ptt_proc = None
+        proc, _ptt_proc = _ptt_proc, None
+    if proc:
+        try: proc.stdin.close()
+        except: pass
+        try: proc.wait(timeout=10)       # let aplay finish what it has
+        except Exception: pass
+        time.sleep(AUDIO_TAIL_S)         # sound card buffer still playing into CH1
     if tft_ok():
         try:
             with _tft_lk: tft.stop()

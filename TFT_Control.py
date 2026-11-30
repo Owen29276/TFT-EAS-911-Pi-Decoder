@@ -281,7 +281,9 @@ class TFTController:
             event:     EAS event code e.g. 'RWT', 'TOR', 'DMO'
             locations: Location key string e.g. '1' or '12' for keys 1 and 2
             duration:  Duration code e.g. '01'=15min '02'=30min '04'=1hr
-            audio:     'n' no audio | 'p' pre-recorded | 'l' live patch
+            audio:     'n' no audio | 'p' pre-recorded (airs the voice-message slot)
+                       'l' is accepted for tftcmd compatibility but is the same command
+                       as 'n': the TFT sends EOM right after the attention tone
         """
         audio = audio.lower()
         if audio not in ('n', 'p', 'l'):

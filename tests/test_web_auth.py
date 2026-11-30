@@ -173,6 +173,18 @@ def test_originate_requires_typed_confirmation(client, monkeypatch):
     assert r.status_code == 200 and len(called) == 1
 
 
+def test_originate_refuses_live_audio(client, monkeypatch):
+    """*PIN40# EOMs right after the attention tone, so 'live' would air no audio."""
+    login(client)
+    monkeypatch.setattr(web, "tft_ok", lambda: True)
+    monkeypatch.setattr(web, "tft", FakeTFT())
+    called = []
+    monkeypatch.setattr(web, "_tft_call", lambda fn: called.append(fn) or web.jsonify({"ok": True}))
+    body = {"event": "DMO", "locations": "1", "duration": "01", "audio": "l", "confirm": "DMO"}
+    r = client.post("/api/control/originate", json=body, headers=ORIGIN)
+    assert r.status_code == 400 and "browser mic" in r.get_json()["error"] and not called
+
+
 def test_control_actions_are_audited(client, monkeypatch):
     login(client)
     monkeypatch.setattr(web, "tft_ok", lambda: False)
