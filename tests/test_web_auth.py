@@ -320,3 +320,30 @@ def test_services_restart_is_audited_and_safe_outside_systemd(client, monkeypatc
     assert r.status_code == 200 and j["web"].startswith("not running")
     assert "/api/services/restart" in audit_actions()
     assert client.post("/api/services/restart", headers=EVIL).status_code == 403
+
+
+def test_tls_context_defers_handshake(tmp_path):
+    """One idle connection must not block the accept loop (froze the dashboard)."""
+    import socket, ssl as _ssl, subprocess, threading
+    key, crt = tmp_path / "k.pem", tmp_path / "c.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-keyout", str(key), "-out", str(crt), "-subj", "/CN=localhost"],
+                   check=True, capture_output=True)
+    assert web.tls_context({"tls_cert": str(tmp_path / "missing"), "tls_key": str(key)}) is None
+    ctx = web.tls_context({"tls_cert": str(crt), "tls_key": str(key)})
+    srv = ctx.wrap_socket(socket.create_server(("127.0.0.1", 0)), server_side=True)
+    srv.settimeout(5)
+    port = srv.getsockname()[1]
+    idle = socket.create_connection(("127.0.0.1", port))      # never sends a ClientHello
+    conn, _ = srv.accept()                                    # must not block on the handshake
+    conn.close(); idle.close()
+
+    def client():
+        c = _ssl.create_default_context(); c.check_hostname = False; c.verify_mode = _ssl.CERT_NONE
+        with c.wrap_socket(socket.create_connection(("127.0.0.1", port)), server_hostname="x") as s:
+            s.sendall(b"hi")
+    th = threading.Thread(target=client); th.start()
+    conn, _ = srv.accept()
+    conn.settimeout(5)
+    assert conn.recv(2) == b"hi"                              # handshake happens on first read
+    conn.close(); th.join(5); srv.close()

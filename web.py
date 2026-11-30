@@ -5,7 +5,7 @@ Complete browser interface: live alert feed · TFT remote control ·
 PTT audio streaming · real-time log tail · config editor.
 """
 
-import json, os, sys, struct, threading, subprocess, time
+import json, os, ssl, sys, struct, threading, subprocess, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -66,11 +66,24 @@ def _load_web_config() -> dict:
     return cfg
 
 
+class _LazyHandshakeContext(ssl.SSLContext):
+    """Werkzeug does the TLS handshake inside its single accept() loop, so one
+    connection that never sends a ClientHello (browser pre-connects, a plain
+    http:// request) froze the whole dashboard. Defer the handshake to the
+    first read, which happens in that connection's own thread."""
+    def wrap_socket(self, sock, *args, **kwargs):
+        kwargs["do_handshake_on_connect"] = False
+        return super().wrap_socket(sock, *args, **kwargs)
+
+
 def tls_context(cfg: dict):
-    """(cert, key) if both exist, else None (plain HTTP)."""
-    if os.path.isfile(cfg['tls_cert']) and os.path.isfile(cfg['tls_key']):
-        return (cfg['tls_cert'], cfg['tls_key'])
-    return None
+    """SSLContext if cert and key both exist, else None (plain HTTP)."""
+    if not (os.path.isfile(cfg['tls_cert']) and os.path.isfile(cfg['tls_key'])):
+        return None
+    ctx = _LazyHandshakeContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cfg['tls_cert'], cfg['tls_key'])
+    return ctx
 
 CONFIG   = _load_web_config()
 JSONL    = os.path.join(CONFIG['alerts_dir'], "events.jsonl")
