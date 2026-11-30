@@ -32,7 +32,7 @@ cd TFT-EAS-911-Pi-Decoder
 bash setup.sh
 ```
 
-`setup.sh` auto-detects Raspberry Pi vs laptop. On a Pi it installs dependencies, runs the station setup wizard, creates the systemd services (logger + web dashboard) and starts everything.
+`setup.sh` auto-detects Raspberry Pi vs laptop. On a Pi it installs dependencies, names the serial adapters, sets up the sound card and dashboard password, creates the systemd services (logger + web dashboard) and starts everything. Then finish in the browser: **Settings** (callsign, home county, COM3 PIN, location keys).
 
 **Proxmox / any Debian server:** pass the TFT's USB adapters and sound card through to a VM and run `bash setup.sh --server`. It does the same as the Pi install, plus stable serial names, sound-card setup and local Whisper transcription. See [PROXMOX_DEPLOYMENT.md](PROXMOX_DEPLOYMENT.md).
 
@@ -122,22 +122,25 @@ Option **8** shows your configured location keys by name, then offers auto-TTS o
 
 ---
 
-## Station Setup Wizard
+## Station Setup
 
-Run once on first deployment (or `s` in the CLI to re-run):
+Do this in the dashboard. Until it's done, a banner on the dashboard lists what's still missing.
 
-```bash
-python3 TFT_Control.py
-# select: s
-```
+**Settings → 1 · Station**
+- **Callsign:** up to 8 characters.
+- **Home county:** search by name and click to pick it.
+- **Originator:** almost always EAS.
+- **COM3 PIN:** from TFT menu 19.
 
-Collects:
-- Station callsign, FIPS code, ORG code (EAS/WXR/CIV/PEP)
-- UTC offset and DST setting (used for EAS2Text timezone)
-- COM3 PIN (from TFT Menu 19)
-- Location key assignments — name + FIPS codes for each of the TFT's 14 encoder keys
+**Settings → 2 · Location keys**
+- Name each of the TFT's encoder keys you use.
+- Add counties by typing a name and clicking it, up to 31 per key.
 
-All saved to `config.ini` under `[station]` and `[location_keys]`.
+**Save, then Apply now.** The page checks every field before anything is written. Apply now restarts the logger and dashboard for you, taking about 10 s, with no sudo needed.
+
+**Times** in decoded alerts and TTS follow the server's time zone, daylight saving included. To override it, set **Time zone** to an IANA name such as `America/New_York`. The old `tz_offset` / `dst` settings are no longer used; saving the Settings page removes them.
+
+A terminal version still exists: `python3 TFT_Control.py`, then `s`.
 
 ---
 
@@ -245,7 +248,8 @@ That grabs the `lookback_seconds` *before* the header instead.
 ```
 TFT-EAS-911-Pi-Decoder/
 ├── TFT_logger.py       Logger daemon (J103 serial → SAME decode → log)
-├── TFT_Control.py      Controller (J303 COM3 → DTMF commands, setup wizard)
+├── TFT_Control.py      Controller (J303 COM3 → DTMF commands, CLI wizard)
+├── settings_page.py    Settings validation, setup status, Apply now (restart)
 ├── web.py              Flask/SocketIO web dashboard (routes)
 ├── templates/, static/ Dashboard page, CSS and JS
 ├── web_auth.py         Dashboard login, same-origin checks, audit log

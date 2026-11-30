@@ -253,3 +253,58 @@ def test_config_post_keeps_comments_and_rejects_bad_names(client):
     assert "# my notes" in text and "# audio notes" in text and "enabled = true" in text
     r = client.post("/api/config", json={"audio]": {"x": "1"}}, headers=ORIGIN)
     assert r.status_code == 400
+
+
+# ── Settings page ──────────────────────────────────────────────────────────
+
+def test_banner_until_station_configured(client):
+    login(client)
+    html = client.get("/").get_data(as_text=True)
+    assert 'id="setup-banner"' in html and "callsign" in html
+    r = client.post("/api/config", headers=ORIGIN, json={
+        "station": {"callsign": "ke2hpg", "fips": "036109", "org": "eas"},
+        "location_keys": {"1": "Tompkins | 036109"}})
+    assert r.status_code == 200
+    assert client.get("/api/setup_status").get_json()["needs_setup"] is False
+    assert 'id="setup-banner"' not in client.get("/").get_data(as_text=True)
+    cfg = web.CONFIG_PATH.read_text()
+    assert "callsign = KE2HPG" in cfg and "org = EAS" in cfg      # normalised
+
+
+def test_config_post_rejects_bad_fields_without_writing(client):
+    login(client)
+    before = web.CONFIG_PATH.read_text()
+    r = client.post("/api/config", headers=ORIGIN,
+                    json={"station": {"callsign": "WAY-TOO-LONG"}, "control": {"pin": "abc"}})
+    j = r.get_json()
+    assert r.status_code == 400 and set(j["errors"]) == {"station.callsign", "control.pin"}
+    assert web.CONFIG_PATH.read_text() == before
+
+
+def test_old_fixed_offset_keys_removed_on_save(client):
+    login(client)
+    cfg = web.CONFIG_PATH
+    cfg.write_text(cfg.read_text() + "\n[station]\ntz_offset = -5\ndst = yes\n")
+    client.post("/api/config", headers=ORIGIN,
+                json={"station": {"callsign": "KE2HPG", "tz_offset": "", "dst": ""}})
+    text = cfg.read_text()
+    assert "tz_offset" not in text and "dst" not in text
+
+
+def test_fips_name_lookup(client):
+    login(client)
+    j = client.get("/api/fips/name?code=036109").get_json()
+    assert "Tompkins" in j["name"]                     # the table must actually load
+    hits = client.get("/api/fips/search?q=tompk").get_json()
+    assert ["036109", "Tompkins County, NY"] in hits
+    assert client.get("/api/fips/name?code=abc").get_json()["name"] == ""
+
+
+def test_services_restart_is_audited_and_safe_outside_systemd(client, monkeypatch):
+    login(client)
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    r = client.post("/api/services/restart", headers=ORIGIN)
+    j = r.get_json()
+    assert r.status_code == 200 and j["web"].startswith("not running")
+    assert "/api/services/restart" in audit_actions()
+    assert client.post("/api/services/restart", headers=EVIL).status_code == 403

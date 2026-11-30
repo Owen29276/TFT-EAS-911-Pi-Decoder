@@ -22,7 +22,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from settings import CONFIG_PATH, read_config, resolve_path
-from eas_utils import header_sender, strip_sender
+from eas_utils import (header_sender, strip_sender, parse_issue_time,
+                       _SAME_TIME_RE, utc_offset_hours)
 from typing import Callable
 
 try:
@@ -68,6 +69,7 @@ def load_config() -> dict:
         'ntfy_topic':           '',
         'notification_timeout': 5.0,
         'filler_byte':          0xAB,
+        'timezone':             '',          # blank = the machine's time zone
     }
 
     if config_path.exists():
@@ -81,6 +83,7 @@ def load_config() -> dict:
         cfg['alerts_dir']           = s.get('alerts',       'alerts_dir',           fallback=cfg['alerts_dir'])
         cfg['dedupe_window']        = s.getint('alerts',    'dedupe_window',        fallback=cfg['dedupe_window'])
         cfg['ntfy_topic']           = s.get('notifications','ntfy_topic',           fallback=cfg['ntfy_topic'])
+        cfg['timezone']             = s.get('station',      'timezone',             fallback='').strip()
         cfg['notification_timeout'] = s.getfloat('advanced','notification_timeout', fallback=cfg['notification_timeout'])
         filler_str = s.get('hardware', 'filler_byte', fallback='0xAB')
         cfg['filler_byte'] = int(filler_str, 16) if filler_str.startswith('0x') else int(filler_str)
@@ -146,30 +149,6 @@ def normalize(s: str) -> str:
 
 def fingerprint(s: str) -> str:
     return hashlib.sha256(normalize(s).encode()).hexdigest()
-
-_SAME_TIME_RE = re.compile(r'\+(\d{4})-(\d{3})(\d{2})(\d{2})-')
-
-def parse_issue_time(canonical: str, received: datetime | None = None) -> datetime | None:
-    """
-    Parse the JJJHHMM issue time from a SAME header.
-
-    SAME headers carry no year, so the year comes from the receive time. An alert
-    issued late Dec 31 but decoded after midnight Jan 1 would otherwise land a year
-    in the future — anything more than 2 days ahead is treated as last year.
-    """
-    m = _SAME_TIME_RE.search(canonical)
-    if not m:
-        return None
-    jjj, hh, mm = int(m.group(2)), int(m.group(3)), int(m.group(4))
-    if not (1 <= jjj <= 366 and hh < 24 and mm < 60):
-        return None
-    ref = received or datetime.now(timezone.utc)
-    offset = timedelta(days=jjj - 1, hours=hh, minutes=mm)
-    issue = datetime(ref.year, 1, 1, tzinfo=timezone.utc) + offset
-    if issue - ref > timedelta(days=2):
-        issue = datetime(ref.year - 1, 1, 1, tzinfo=timezone.utc) + offset
-    return issue
-
 
 def compute_expires_utc(canonical: str, received: datetime | None = None) -> str | None:
     """Derive expires_utc from the SAME header's issue time + duration (None for +0000)."""
@@ -466,7 +445,9 @@ def handle_burst(raw_burst: str, seen: dict[str, tuple[float, str]],
         logger.warning("EAS2Text not installed — alert logged without decode")
     else:
         try:
-            oof = EAS2Text(canonical)  # type: ignore[misc]
+            # Local times, DST-correct for this alert (EAS2Text defaults to UTC)
+            oof = EAS2Text(canonical, timeZone=utc_offset_hours(  # type: ignore[misc]
+                canonical, CONFIG['timezone'], received_dt))
         except Exception as ex:
             decode_error = str(ex)
             logger.exception(f"EAS2Text decode failed: {ex}")

@@ -456,18 +456,10 @@ PYEOF
     step "5a" "Alert audio (USB sound card)"
     setup_audio_device
 
-    step "5b" "Station setup wizard"
-    echo ""
-    info "The setup wizard configures your station identity, COM3 PIN,"
-    info "timezone, and location keys for alert origination."
-    echo ""
-    ask "Run station setup wizard now? (Y/n): " RUN_WIZARD
-    if [ "${RUN_WIZARD,,}" != "n" ]; then
-        source venv/bin/activate
-        python3 -c "from TFT_Control import setup_wizard; setup_wizard()"
-    else
-        info "Skipped — run 'python3 TFT_Control.py' and select 's' to configure later"
-    fi
+    step "5b" "Station details"
+    info "Callsign, home county, COM3 PIN and location keys are set in the web"
+    info "dashboard (Settings) after setup — it has county search and checks your input."
+    info "Times follow this machine's time zone (step 1), daylight saving included."
 
     step "5c" "Dashboard password"
     info "The web dashboard can originate live EAS alerts, so it requires a login."
@@ -540,8 +532,9 @@ SVCEOF
     echo -e "${GREEN}${BOLD}  Setup complete — all services running${RESET}"
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
     echo ""
-    echo -e "  ${BOLD}Web dashboard${RESET}"
-    echo "    http://$HOST_IP:5000"
+    echo -e "  ${BOLD}Next: finish station setup in the browser${RESET}"
+    echo "    http://$HOST_IP:5000  →  log in  →  Settings"
+    echo "    (callsign, home county, COM3 PIN, location keys)"
     echo ""
     echo -e "  ${BOLD}Alert files${RESET}"
     echo "    $INSTALL_PATH/alerts/"
@@ -616,11 +609,11 @@ else
     echo "    python3 web.py"
     echo "    # then open http://localhost:5000"
     echo ""
-    echo -e "  ${BOLD}Run station setup wizard${RESET}"
-    echo "    python3 TFT_Control.py  # select s"
+    echo -e "  ${BOLD}Station setup${RESET}"
+    echo "    Dashboard → Settings (or: python3 TFT_Control.py, then s)"
     echo ""
-    echo -e "  ${BOLD}Interactive test mode${RESET}"
-    echo "    python3 virtual_tft.py interactive"
+    echo -e "  ${BOLD}All simulated scenarios${RESET}"
+    echo "    python3 virtual_tft.py all | python3 TFT_logger.py --stdin"
     echo ""
     echo -e "  ${BOLD}Deploying on a server / Proxmox VM instead?${RESET}"
     echo "    bash setup.sh --server      # see PROXMOX_DEPLOYMENT.md"

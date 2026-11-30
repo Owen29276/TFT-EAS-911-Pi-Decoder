@@ -17,6 +17,7 @@ from markupsafe import Markup
 from web_auth import init_auth, get_password_hash, set_password_interactive
 from ini_edit import save_ini, IniEditError
 from settings import CONFIG_PATH, read_config, resolve_path
+from settings_page import restart_services, setup_status, validate_settings
 from ern_policy import PolicyConfig, check as ern_check, load_history
 
 # Handle --set-password before importing the controller (which opens COM3 on import)
@@ -25,7 +26,7 @@ if __name__ == "__main__" and "--set-password" in sys.argv:
     sys.exit(0)
 
 from TFT_Control import TFTController, load_location_keys
-from eas_utils import build_same_header, decode_header, search_fips, parse_location_keys
+from eas_utils import build_same_header, decode_header, fips_table, search_fips, parse_location_keys
 
 
 # ── config ─────────────────────────────────────────────────────────────────
@@ -214,7 +215,20 @@ def _read_config_dict() -> dict:
 @app.route("/")
 def index():
     alerts = read_alerts()
-    return render_template("dashboard.html", alerts=alerts, stats=get_stats(alerts))
+    return render_template("dashboard.html", alerts=alerts, stats=get_stats(alerts),
+                           setup=setup_status(read_config(CONFIG_PATH)))
+
+
+@app.route("/api/setup_status")
+def api_setup_status():
+    return jsonify(setup_status(read_config(CONFIG_PATH)))
+
+
+@app.route("/api/services/restart", methods=["POST"])
+def api_services_restart():
+    """Apply saved settings: restart the logger now and this dashboard in ~1 s."""
+    return jsonify({"ok": True, **restart_services(
+        schedule=lambda delay, fn: threading.Timer(delay, fn).start())})
 
 @app.route("/api/alerts")
 def api_alerts():
@@ -389,7 +403,7 @@ def api_decode():
                              org=cfg.get("org", "EAS"),
                              callsign=cfg.get("callsign", "STATION"))
     try:
-        text = decode_header(same, cfg.get("tz_offset"))
+        text = decode_header(same, cfg.get("timezone", ""))
         return jsonify({"ok": True, "text": text, "same": same})
     except RuntimeError as e:
         return jsonify({"ok": False, "error": str(e)}), 500
@@ -404,6 +418,13 @@ def api_fips_search():
     if len(q) < 2:
         return jsonify([])
     return jsonify(search_fips(q, limit=8))
+
+@app.route("/api/fips/name")
+def api_fips_name():
+    """'036109' → {'name': 'Tompkins, NY'} (empty name if unknown)."""
+    code = request.args.get("code", "").strip()
+    key = code[1:] if len(code) == 6 else code
+    return jsonify({"code": code, "name": fips_table().get(key, "") if key.isdigit() else ""})
 
 # kept for backwards compat with existing JS
 @app.route("/api/control/play_announcement", methods=["POST"])
@@ -422,6 +443,14 @@ def api_cfg_post():
     data = request.json or {}
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "expected an object of sections"}), 400
+    errors = validate_settings(data)
+    if errors:
+        return jsonify({"ok": False, "error": "Fix the highlighted fields", "errors": errors}), 400
+    st = data.get("station")
+    if isinstance(st, dict):
+        for k in ("callsign", "org"):
+            if k in st:
+                st[k] = str(st[k]).strip().upper()
     try:
         # Edits only the changed lines, so config.ini keeps its comments
         save_ini(CONFIG_PATH, data, replace_sections=("location_keys",),

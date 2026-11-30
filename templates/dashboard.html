@@ -33,6 +33,13 @@
 
 <div class="main">
 
+{% if setup.needs_setup %}
+<div class="setup-banner" id="setup-banner">
+  <b>Finish setting up your station.</b> Still needed: {{ setup.missing | join(", ") }}.
+  <button class="cfg-save" onclick="goToSettings()">Open Settings</button>
+</div>
+{% endif %}
+
 <!-- ═══════════════════════════════ DASHBOARD ═══════════════════════════════ -->
 <div id="page-dashboard" class="page active">
   <div class="stats">
@@ -358,86 +365,91 @@
   <div id="settings-content" style="display:none">
 
     <div class="settings-section">
-      <h3>Station Identity</h3>
+      <h3>1 · Station</h3>
+      <div class="settings-help">What the TFT puts in the alerts you originate. Fill in all four before originating alerts.</div>
       <div class="settings-grid">
         <span class="settings-label">Callsign</span>
-        <input id="s-callsign" class="cfg-val" maxlength="8" placeholder="WBXX" style="width:120px">
-        <span class="settings-label">Home FIPS</span>
-        <input id="s-fips" class="cfg-val" maxlength="6" placeholder="036109" style="width:120px">
+        <div><input id="s-callsign" class="cfg-val" data-field="station.callsign" maxlength="8" placeholder="e.g. KE2HPG" style="width:140px;text-transform:uppercase">
+          <div class="settings-hint">Up to 8 characters. Goes in the sender field of every header you send.</div></div>
+
+        <span class="settings-label">Home county</span>
+        <div class="lk-search-wrap"><input id="s-fips-search" class="cfg-val" data-field="station.fips" placeholder="Type a county name…" autocomplete="off" oninput="homeCountySearch(this)" style="width:260px">
+          <div class="lk-search-results" style="display:none"></div>
+          <input type="hidden" id="s-fips">
+          <div class="settings-hint" id="s-fips-label">Not set</div></div>
+
         <span class="settings-label">Originator</span>
-        <select id="s-org" class="cfg-val" style="width:220px">
-          <option value="EAS">EAS — local station</option>
-          <option value="WXR">WXR — NWS</option>
+        <div><select id="s-org" class="cfg-val" data-field="station.org" style="width:320px">
+          <option value="EAS">EAS — broadcast / EAS participant</option>
           <option value="CIV">CIV — civil authority</option>
-          <option value="PEP">PEP — primary entry point</option>
+          <option value="WXR">WXR — National Weather Service</option>
+          <option value="PEP">PEP — Primary Entry Point</option>
         </select>
-        <span class="settings-label">UTC offset</span>
-        <input id="s-tz" class="cfg-val" type="number" min="-12" max="14" placeholder="-5" style="width:80px">
+          <div class="settings-hint">Almost always EAS. GWES ERN only allows live alerts from you with EAS.</div></div>
+
+        <span class="settings-label">COM3 PIN</span>
+        <div><input id="s-ctrl-pin" class="cfg-val" data-field="control.pin" inputmode="numeric" placeholder="from TFT menu 19" style="width:140px">
+          <div class="settings-hint">The remote-control PIN set on the TFT front panel (menu 19).</div></div>
+
+        <span class="settings-label">Time zone</span>
+        <div><input id="s-tz" class="cfg-val" data-field="station.timezone" list="tz-list" placeholder="system default" style="width:260px">
+          <datalist id="tz-list">
+            <option value="America/New_York"><option value="America/Chicago"><option value="America/Denver">
+            <option value="America/Phoenix"><option value="America/Los_Angeles"><option value="America/Anchorage">
+            <option value="Pacific/Honolulu"><option value="America/Puerto_Rico">
+          </datalist>
+          <div class="settings-hint" id="s-tz-hint">Leave blank to use the server's time zone. Daylight saving is automatic.</div></div>
       </div>
     </div>
 
     <div class="settings-section">
-      <h3>COM3 Interface (J303)</h3>
-      <div class="settings-grid">
-        <span class="settings-label">Serial port</span>
-        <input id="s-ctrl-port" class="cfg-val" placeholder="/dev/tft911-cmd">
-        <span class="settings-label">Baud rate</span>
-        <input id="s-ctrl-baud" class="cfg-val" type="number" placeholder="9600" style="width:100px">
-        <span class="settings-label">PIN</span>
-        <input id="s-ctrl-pin" class="cfg-val" placeholder="Menu 19 PIN" style="width:130px">
-      </div>
-    </div>
-
-    <div class="settings-section">
-      <h3>Logger Serial (J103)</h3>
-      <div class="settings-grid">
-        <span class="settings-label">Serial port</span>
-        <input id="s-ser-port" class="cfg-val" placeholder="/dev/ttyUSB0">
-        <span class="settings-label">Baud rate</span>
-        <input id="s-ser-baud" class="cfg-val" type="number" placeholder="1200" style="width:100px">
-      </div>
-    </div>
-
-    <div class="settings-section">
-      <h3>Location Keys</h3>
-      <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:12px">14 TFT encoder location keys. Search by county name to add FIPS codes to each key.</div>
+      <h3>2 · Location keys</h3>
+      <div class="settings-help">The TFT's 14 location keys. Each key is a named group of counties you can send an alert to. Start typing a county name and click it to add it.</div>
       <div id="lk-rows"></div>
+      <button class="lk-add" id="lk-add" onclick="addLKRow()">+ Add another key</button>
+      <div class="cfg-err-msg" data-err="location_keys"></div>
     </div>
 
     <div class="settings-section">
-      <h3>Push Notifications</h3>
+      <h3>3 · Phone notifications (optional)</h3>
       <div class="settings-grid">
-        <span class="settings-label">ntfy.sh topic</span>
-        <input id="s-ntfy" class="cfg-val" placeholder="my_eas_alerts">
-        <span class="settings-hint">Leave blank to disable — alerts post to ntfy.sh/&lt;topic&gt;</span>
+        <span class="settings-label">ntfy topic</span>
+        <div><input id="s-ntfy" class="cfg-val" data-field="notifications.ntfy_topic" placeholder="e.g. owen_eas_alerts">
+          <div class="settings-hint">Install the ntfy app and subscribe to this topic. Pick something hard to guess — anyone who knows it can read your alerts. Blank = off.</div></div>
       </div>
     </div>
 
-    <div class="settings-section">
-      <h3>Web Dashboard</h3>
+    <details class="settings-section settings-advanced">
+      <summary><h3>Advanced — hardware and paths</h3></summary>
+      <div class="settings-help warn">setup.sh fills these in. A wrong web host or port can make this dashboard unreachable until you fix config.ini by hand.</div>
       <div class="settings-grid">
-        <span class="settings-label">Host</span>
-        <input id="s-web-host" class="cfg-val" placeholder="0.0.0.0">
-        <span class="settings-label">Port</span>
-        <input id="s-web-port" class="cfg-val" type="number" placeholder="5000" style="width:100px">
-      </div>
-    </div>
-
-    <div class="settings-section">
-      <h3>Advanced</h3>
-      <div class="settings-grid">
+        <span class="settings-label">J303 control port</span>
+        <input id="s-ctrl-port" class="cfg-val" data-field="control.port" placeholder="/dev/tft911-cmd">
+        <span class="settings-label">J303 baud</span>
+        <input id="s-ctrl-baud" class="cfg-val" data-field="control.baud" type="number" placeholder="9600" style="width:100px">
+        <span class="settings-label">J103 logger port</span>
+        <input id="s-ser-port" class="cfg-val" data-field="serial.port" placeholder="/dev/tft911-data">
+        <span class="settings-label">J103 baud</span>
+        <input id="s-ser-baud" class="cfg-val" data-field="serial.baud" type="number" placeholder="1200" style="width:100px">
+        <span class="settings-label">Dashboard host</span>
+        <input id="s-web-host" class="cfg-val" data-field="web.host" placeholder="0.0.0.0">
+        <span class="settings-label">Dashboard port</span>
+        <input id="s-web-port" class="cfg-val" data-field="web.port" type="number" placeholder="5000" style="width:100px">
         <span class="settings-label">Dedupe window (s)</span>
-        <input id="s-dedupe" class="cfg-val" type="number" placeholder="120" style="width:100px">
+        <input id="s-dedupe" class="cfg-val" data-field="alerts.dedupe_window" type="number" placeholder="120" style="width:100px">
         <span class="settings-label">Alerts dir</span>
-        <input id="s-alerts-dir" class="cfg-val" placeholder="~/eas_logs/alerts">
+        <input id="s-alerts-dir" class="cfg-val" data-field="alerts.alerts_dir" placeholder="alerts">
         <span class="settings-label">Log dir</span>
-        <input id="s-log-dir" class="cfg-val" placeholder="~/eas_logs/logs">
+        <input id="s-log-dir" class="cfg-val" data-field="logging.log_dir" placeholder="logs">
       </div>
-    </div>
+    </details>
 
-    <div style="margin-top:4px">
+    <div class="settings-actions">
       <button class="cfg-save" onclick="saveAllSettings()">Save settings</button>
-      <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:8px">Restart services to apply: <code>sudo systemctl restart tft911-eas tft911-eas-web</code></div>
+      <span id="settings-saved" class="settings-saved" style="display:none">
+        Saved. Changes take effect after a restart (~10 s) →
+        <button class="cfg-save cfg-apply" onclick="applySettings()">Apply now</button>
+      </span>
     </div>
   </div>
 </div>

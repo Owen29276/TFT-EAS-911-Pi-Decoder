@@ -385,80 +385,212 @@ function pttCleanup() {
 
 // ── settings page ─────────────────────────────────────────────────────────
 let _settingsLoaded = false;
+const LK_MAX = 14;
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function setVal(id, v) { document.getElementById(id).value = v ?? ''; }
+function getVal(id)    { return document.getElementById(id).value.trim(); }
+
+function goToSettings() {
+  const nav = [...document.querySelectorAll('.nav-item')].find(n => n.textContent.trim() === 'Settings');
+  showPage('config', nav);
+  loadSettings();
+}
+
 async function loadSettings() {
   if (_settingsLoaded) return;
-  const data = await apiFetch('/api/config');
+  const [data, status] = await Promise.all([apiFetch('/api/config'), apiFetch('/api/setup_status')]);
   if (!data) { toast('Failed to load settings', false); return; }
-  const st = data.station       || {};
-  const ct = data.control       || {};
-  const se = data.serial        || {};
-  const no = data.notifications || {};
-  const we = data.web           || {};
-  const al = data.alerts        || {};
-  const lo = data.logging       || {};
+  const st = data.station || {}, ct = data.control || {}, se = data.serial || {};
+  const no = data.notifications || {}, we = data.web || {}, al = data.alerts || {}, lo = data.logging || {};
 
-  document.getElementById('s-callsign').value   = st.callsign  || '';
-  document.getElementById('s-fips').value       = st.fips      || '';
-  document.getElementById('s-org').value        = st.org       || 'EAS';
-  document.getElementById('s-tz').value         = st.tz_offset !== undefined ? st.tz_offset : '';
-  document.getElementById('s-ctrl-port').value  = ct.port || '/dev/tft911-cmd';
-  document.getElementById('s-ctrl-baud').value  = ct.baud || '9600';
-  document.getElementById('s-ctrl-pin').value   = ct.pin  || '';
-  document.getElementById('s-ser-port').value   = se.port || '/dev/ttyUSB0';
-  document.getElementById('s-ser-baud').value   = se.baud || '1200';
-  document.getElementById('s-ntfy').value       = no.ntfy_topic || '';
-  document.getElementById('s-web-host').value   = we.host || '0.0.0.0';
-  document.getElementById('s-web-port').value   = we.port || '5000';
-  document.getElementById('s-dedupe').value     = al.dedupe_window || '120';
-  document.getElementById('s-alerts-dir').value = al.alerts_dir   || '';
-  document.getElementById('s-log-dir').value    = lo.log_dir      || '';
+  setVal('s-callsign', st.callsign);
+  setHomeCounty(st.fips || '', '');
+  if (st.fips) lookupCountyName(st.fips);
+  setVal('s-org', st.org || 'EAS');
+  setVal('s-ctrl-pin', ct.pin);
+  setVal('s-tz', st.timezone);
+  if (status && status.system_timezone) {
+    document.getElementById('s-tz').placeholder = `system: ${status.system_timezone}`;
+  }
+  // Show what's actually configured; empty fields fall back to the server defaults
+  setVal('s-ctrl-port', ct.port);  setVal('s-ctrl-baud', ct.baud);
+  setVal('s-ser-port',  se.port);  setVal('s-ser-baud',  se.baud);
+  setVal('s-ntfy', no.ntfy_topic);
+  setVal('s-web-host', we.host);   setVal('s-web-port', we.port);
+  setVal('s-dedupe', al.dedupe_window);
+  setVal('s-alerts-dir', al.alerts_dir); setVal('s-log-dir', lo.log_dir);
 
   renderLKRows(data.location_keys || {});
+  clearFieldErrors();
+  document.getElementById('settings-saved').style.display = 'none';
   document.getElementById('settings-loading').style.display = 'none';
   document.getElementById('settings-content').style.display = 'block';
   _settingsLoaded = true;
 }
 
-async function saveAllSettings() {
-  const lkData = {};
-  document.querySelectorAll('.lk-row').forEach(row => {
-    const key  = row.dataset.key;
-    const name = row.querySelector('.lk-name').value.trim();
-    const fips = [...row.querySelectorAll('.lk-fips-chip')].map(c => c.dataset.fips).join(',');
-    if (name && fips) lkData[key] = `${name} | ${fips}`;
-    else if (name)    lkData[key] = name;
-  });
-  const payload = {
-    station:       { callsign: document.getElementById('s-callsign').value, fips: document.getElementById('s-fips').value, org: document.getElementById('s-org').value, tz_offset: document.getElementById('s-tz').value },
-    control:       { port: document.getElementById('s-ctrl-port').value, baud: document.getElementById('s-ctrl-baud').value, pin: document.getElementById('s-ctrl-pin').value },
-    serial:        { port: document.getElementById('s-ser-port').value, baud: document.getElementById('s-ser-baud').value },
-    notifications: { ntfy_topic: document.getElementById('s-ntfy').value },
-    web:           { host: document.getElementById('s-web-host').value, port: document.getElementById('s-web-port').value },
-    alerts:        { dedupe_window: document.getElementById('s-dedupe').value, alerts_dir: document.getElementById('s-alerts-dir').value },
-    logging:       { log_dir: document.getElementById('s-log-dir').value },
-    location_keys: lkData,
-  };
-  const res = await post('/api/config', payload);
-  toast(res.ok ? 'Settings saved — restart services to apply' : res.error, res.ok);
-  if (res.ok) { _settingsLoaded = false; loadLocationKeys(); }
+// ── inline validation ──
+function clearFieldErrors() {
+  document.querySelectorAll('.cfg-err').forEach(el => el.classList.remove('cfg-err'));
+  document.querySelectorAll('.cfg-err-msg').forEach(el => { el.textContent = ''; });
+  document.querySelectorAll('.cfg-err-msg.dyn').forEach(el => el.remove());
+}
+function showFieldErrors(errors) {
+  clearFieldErrors();
+  let first = null;
+  for (const [field, msg] of Object.entries(errors || {})) {
+    let el = document.querySelector(`[data-field="${field}"]`);
+    if (!el && field.startsWith('location_keys.')) {
+      el = document.querySelector(`.lk-row[data-key="${field.split('.')[1]}"] .lk-name`);
+    }
+    if (!el) { document.querySelector('[data-err="location_keys"]').textContent = msg; continue; }
+    el.classList.add('cfg-err');
+    const m = document.createElement('div');
+    m.className = 'cfg-err-msg dyn';
+    m.textContent = msg;
+    (el.closest('.lk-row') || el.parentElement).appendChild(m);
+    const adv = el.closest('details');
+    if (adv) adv.open = true;
+    first = first || el;
+  }
+  if (first) first.scrollIntoView({behavior: 'smooth', block: 'center'});
 }
 
+function collectSettings() {
+  const lkData = {};
+  document.querySelectorAll('.lk-row').forEach(row => {
+    const name  = row.querySelector('.lk-name').value.trim().replace(/\|/g, '/');
+    const fips  = [...row.querySelectorAll('.lk-fips-chip')].map(c => c.dataset.fips);
+    if (name || fips.length) lkData[row.dataset.key] = fips.length ? `${name} | ${fips.join(',')}` : name;
+  });
+  return {
+    // tz_offset/dst: old fixed-offset keys — blank removes them from config.ini
+    station:       { callsign: getVal('s-callsign').toUpperCase(), fips: getVal('s-fips'), org: getVal('s-org'),
+                     timezone: getVal('s-tz'), tz_offset: '', dst: '' },
+    control:       { port: getVal('s-ctrl-port'), baud: getVal('s-ctrl-baud'), pin: getVal('s-ctrl-pin') },
+    serial:        { port: getVal('s-ser-port'), baud: getVal('s-ser-baud') },
+    notifications: { ntfy_topic: getVal('s-ntfy') },
+    web:           { host: getVal('s-web-host'), port: getVal('s-web-port') },
+    alerts:        { dedupe_window: getVal('s-dedupe'), alerts_dir: getVal('s-alerts-dir') },
+    logging:       { log_dir: getVal('s-log-dir') },
+    location_keys: lkData,
+  };
+}
+
+async function saveAllSettings() {
+  const res = await post('/api/config', collectSettings());
+  if (!res || !res.ok) {
+    if (res && res.errors) showFieldErrors(res.errors);
+    toast((res && res.error) || 'Save failed', false);
+    return;
+  }
+  clearFieldErrors();
+  toast('Settings saved', true);
+  document.getElementById('settings-saved').style.display = 'inline-flex';
+  const st = await apiFetch('/api/setup_status');
+  const banner = document.getElementById('setup-banner');
+  if (banner && st && !st.needs_setup) banner.remove();
+  loadLocationKeys();
+}
+
+async function applySettings() {
+  const r = await post('/api/services/restart');
+  if (!r || !r.ok) { toast((r && r.error) || 'Restart failed', false); return; }
+  const manual = Object.entries(r).filter(([k, v]) => typeof v === 'string' && v.startsWith('not running'));
+  if (manual.length) {
+    toast('Not running under systemd — restart manually: sudo systemctl restart tft911-eas tft911-eas-web', false);
+    return;
+  }
+  toast('Restarting logger and dashboard — back in about 10 seconds…', true);
+  // The dashboard itself goes away for ~10 s; wait for it to come back, then reload
+  await new Promise(res => setTimeout(res, 4000));
+  for (let i = 0; i < 30; i++) {
+    try {
+      const ok = await fetch('/api/setup_status', {cache: 'no-store'});
+      if (ok.ok) { location.reload(); return; }
+    } catch (e) { /* still restarting */ }
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  toast('Dashboard did not come back — check: systemctl status tft911-eas-web', false);
+}
+
+// ── county search (shared by home county and location keys) ──
+let _fipsTimer = null;
+function countySearch(inp, onPick) {
+  clearTimeout(_fipsTimer);
+  const q   = inp.value.trim();
+  const res = inp.nextElementSibling;
+  if (q.length < 2) { res.style.display = 'none'; return; }
+  _fipsTimer = setTimeout(async () => {
+    const items = await apiFetch(`/api/fips/search?q=${encodeURIComponent(q)}`);
+    if (!items || !items.length) {
+      res.innerHTML = '<div class="lk-search-empty">No matching county</div>';
+      res.style.display = 'block';
+      return;
+    }
+    res.innerHTML = items.map(([fips, cname]) =>
+      `<div class="lk-search-result" data-fips="${esc(fips)}" data-name="${esc(cname)}">${esc(cname)} <span style="color:var(--muted)">${esc(fips)}</span></div>`
+    ).join('');
+    res.querySelectorAll('.lk-search-result').forEach(el => {
+      el.addEventListener('mousedown', ev => {
+        ev.preventDefault();
+        onPick(el.dataset.fips, el.dataset.name);
+        inp.value = '';
+        res.style.display = 'none';
+      });
+    });
+    res.style.display = 'block';
+  }, 250);
+}
+
+function setHomeCounty(fips, name) {
+  setVal('s-fips', fips);
+  document.getElementById('s-fips-label').textContent =
+    fips ? `${name || 'County'} (${fips})` : 'Not set — search above';
+}
+function homeCountySearch(inp) { countySearch(inp, setHomeCounty); }
+async function lookupCountyName(fips) {
+  // The FIPS table is searched by name; match the code client-side via the dedicated lookup
+  const r = await apiFetch(`/api/fips/name?code=${encodeURIComponent(fips)}`);
+  if (r && r.name) setHomeCounty(fips, r.name);
+}
+
+// ── location keys: show the keys in use plus one blank, add more on demand ──
 function renderLKRows(lkData) {
   const container = document.getElementById('lk-rows');
   container.innerHTML = '';
-  for (let i = 1; i <= 14; i++) {
-    const key = String(i);
-    const val = lkData[key] || '';
-    let name = '', fipsList = [];
+  let highest = 0;
+  for (let i = 1; i <= LK_MAX; i++) if (lkData[String(i)]) highest = i;
+  for (let i = 1; i <= Math.min(LK_MAX, Math.max(highest + 1, 1)); i++) {
+    const val = lkData[String(i)] || '';
+    let name = val, fipsList = [];
     if (val.includes('|')) {
       const [n, f] = val.split('|');
-      name     = n.trim();
-      fipsList = f.trim().split(',').map(s => s.trim()).filter(Boolean);
-    } else {
-      name = val.trim();
+      name = n.trim();
+      fipsList = f.trim().split(',').map(x => x.trim()).filter(Boolean);
     }
-    container.appendChild(buildLKRow(key, name, fipsList));
+    container.appendChild(buildLKRow(String(i), name.trim(), fipsList));
   }
+  updateLKAdd();
+}
+function updateLKAdd() {
+  document.getElementById('lk-add').style.display =
+    document.querySelectorAll('.lk-row').length >= LK_MAX ? 'none' : '';
+}
+function addLKRow() {
+  const n = document.querySelectorAll('.lk-row').length + 1;
+  if (n > LK_MAX) return;
+  const row = buildLKRow(String(n), '', []);
+  document.getElementById('lk-rows').appendChild(row);
+  updateLKAdd();
+  row.querySelector('.lk-search').focus();
+}
+function clearLKRow(btn) {
+  const row = btn.closest('.lk-row');
+  row.querySelector('.lk-name').value = '';
+  row.querySelectorAll('.lk-fips-chip').forEach(c => c.remove());
 }
 
 function buildLKRow(key, name, fipsList) {
@@ -466,57 +598,40 @@ function buildLKRow(key, name, fipsList) {
   row.className = 'lk-row';
   row.dataset.key = key;
   const chips = fipsList.map(f =>
-    `<span class="lk-fips-chip" data-fips="${f}">${f}<button class="lk-chip-rm" onclick="removeFipsChip(this)">×</button></span>`
+    `<span class="lk-fips-chip" data-fips="${esc(f)}">${esc(f)}<button class="lk-chip-rm" title="Remove" onclick="removeFipsChip(this)">×</button></span>`
   ).join('');
   row.innerHTML =
-    `<span class="lk-key-num">${key}</span>` +
-    `<input class="lk-name cfg-val" placeholder="Name" value="${name.replace(/"/g,'&quot;')}">` +
+    `<span class="lk-key-num" title="TFT location key ${esc(key)}">${esc(key)}</span>` +
+    `<input class="lk-name cfg-val" placeholder="Name (e.g. Tompkins Co)" value="${esc(name)}">` +
     `<div class="lk-fips-area">` +
       `<div class="lk-chips">${chips}</div>` +
       `<div class="lk-search-wrap">` +
-        `<input class="lk-search cfg-val" placeholder="Search county to add…" oninput="fipsSearchInput(this)" autocomplete="off">` +
+        `<input class="lk-search cfg-val" placeholder="+ add county…" oninput="lkSearchInput(this)" autocomplete="off">` +
         `<div class="lk-search-results" style="display:none"></div>` +
       `</div>` +
-    `</div>`;
+    `</div>` +
+    `<button class="lk-clear" title="Clear this key" onclick="clearLKRow(this)">clear</button>`;
   return row;
 }
 
 function removeFipsChip(btn) { btn.parentElement.remove(); }
 
-let _fipsTimer = null;
-function fipsSearchInput(inp) {
-  clearTimeout(_fipsTimer);
-  const q   = inp.value.trim();
-  const res = inp.nextElementSibling;
-  if (q.length < 2) { res.style.display = 'none'; return; }
-  _fipsTimer = setTimeout(async () => {
-    const items = await apiFetch(`/api/fips/search?q=${encodeURIComponent(q)}`);
-    if (!items || !items.length) { res.style.display = 'none'; return; }
-    res.innerHTML = items.map(([fips, cname]) =>
-      `<div class="lk-search-result" data-fips="${fips}" data-name="${cname.replace(/"/g,'&quot;')}">${cname} <span style="color:var(--muted)">${fips}</span></div>`
-    ).join('');
-    res.querySelectorAll('.lk-search-result').forEach(el => {
-      el.addEventListener('mousedown', ev => {
-        ev.preventDefault();
-        const row   = el.closest('.lk-row');
-        const chips = row.querySelector('.lk-chips');
-        const fips  = el.dataset.fips;
-        const cn    = el.dataset.name;
-        if (!row.querySelector(`.lk-fips-chip[data-fips="${fips}"]`)) {
-          const chip = document.createElement('span');
-          chip.className = 'lk-fips-chip';
-          chip.dataset.fips = fips;
-          chip.innerHTML = `${fips} ${cn}<button class="lk-chip-rm" onclick="removeFipsChip(this)">×</button>`;
-          chips.appendChild(chip);
-          const ni = row.querySelector('.lk-name');
-          if (!ni.value) ni.value = cn;
-        }
-        inp.value = '';
-        res.style.display = 'none';
-      });
-    });
-    res.style.display = 'block';
-  }, 250);
+function lkSearchInput(inp) {
+  countySearch(inp, (fips, cname) => {
+    const row = inp.closest('.lk-row');
+    if (row.querySelector(`.lk-fips-chip[data-fips="${fips}"]`)) return;
+    const chip = document.createElement('span');
+    chip.className = 'lk-fips-chip';
+    chip.dataset.fips = fips;
+    chip.textContent = `${fips} ${cname}`;
+    const rm = document.createElement('button');
+    rm.className = 'lk-chip-rm'; rm.title = 'Remove'; rm.textContent = '×';
+    rm.onclick = () => chip.remove();
+    chip.appendChild(rm);
+    row.querySelector('.lk-chips').appendChild(chip);
+    const ni = row.querySelector('.lk-name');
+    if (!ni.value) ni.value = cname;
+  });
 }
 document.addEventListener('click', () => {
   document.querySelectorAll('.lk-search-results').forEach(d => d.style.display = 'none');

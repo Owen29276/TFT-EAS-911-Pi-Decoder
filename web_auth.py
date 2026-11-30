@@ -37,7 +37,7 @@ MIN_PW_LEN  = 8
 # Paths that never require a session
 PUBLIC_ENDPOINTS = {"login", "logout"}
 # POSTs to these prefixes are written to the audit log
-AUDITED_PREFIXES = ("/api/control/", "/api/config")
+AUDITED_PREFIXES = ("/api/control/", "/api/config", "/api/services/")
 
 _fail_lk = threading.Lock()
 _fails: dict[str, list[float]] = {}   # ip -> failure timestamps

@@ -4,8 +4,10 @@ Shared EAS/SAME utilities.
 Used by TFT_logger.py, TFT_Control.py, ha_mqtt.py and web.py — no side effects on import.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import os
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     from EAS2Text import EAS2Text
@@ -57,6 +59,71 @@ def header_sender(header: str) -> str:
 def strip_sender(header: str) -> str:
     """The header with the sender blanked, so relayed copies of one alert compare equal."""
     return _SENDER_RE.sub(lambda m: m.group(1) + m.group(3), " ".join((header or "").split()))
+
+
+# ── issue time and local time ──────────────────────────────────────────────
+
+_SAME_TIME_RE = re.compile(r'\+(\d{4})-(\d{3})(\d{2})(\d{2})-')
+
+def parse_issue_time(canonical: str, received: datetime | None = None) -> datetime | None:
+    """
+    Parse the JJJHHMM issue time from a SAME header.
+
+    SAME headers carry no year, so the year comes from the receive time. An alert
+    issued late Dec 31 but decoded after midnight Jan 1 would otherwise land a year
+    in the future — anything more than 2 days ahead is treated as last year.
+    """
+    m = _SAME_TIME_RE.search(canonical)
+    if not m:
+        return None
+    jjj, hh, mm = int(m.group(2)), int(m.group(3)), int(m.group(4))
+    if not (1 <= jjj <= 366 and hh < 24 and mm < 60):
+        return None
+    ref = received or datetime.now(timezone.utc)
+    offset = timedelta(days=jjj - 1, hours=hh, minutes=mm)
+    issue = datetime(ref.year, 1, 1, tzinfo=timezone.utc) + offset
+    if issue - ref > timedelta(days=2):
+        issue = datetime(ref.year - 1, 1, 1, tzinfo=timezone.utc) + offset
+    return issue
+
+
+def system_timezone_name() -> str:
+    """IANA name of the machine's time zone (e.g. 'America/New_York'), or '' if unknown."""
+    try:
+        target = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in target:
+            return target.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    try:
+        with open("/etc/timezone", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _zone(tz_name: str = ""):
+    """ZoneInfo for tz_name, or None (= the system's local zone) if blank/unknown."""
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return None
+
+
+def utc_offset_hours(header: str, tz_name: str = "", now: datetime | None = None) -> int:
+    """
+    Whole-hour UTC offset in effect at the alert's own issue time — so a July alert
+    decodes in EDT (-4) and a December one in EST (-5) with no setting to change.
+    tz_name overrides the system zone. (EAS2Text only takes whole hours.)
+    """
+    now = now or datetime.now(timezone.utc)
+    at = parse_issue_time(header, now) or now
+    zone = _zone(tz_name)
+    local = at.astimezone(zone) if zone else at.astimezone()
+    off = local.utcoffset() or timedelta(0)
+    return round(off.total_seconds() / 3600)
 
 
 def classify_event(code: str) -> str:
@@ -140,12 +207,30 @@ def fips_table() -> dict:
     Keys are 5-digit strings (e.g. '36109'), values are 'County, ST'.
     Returns empty dict if EAS2Text is unavailable.
     """
+    global _FIPS_TABLE
+    if _FIPS_TABLE is None:
+        _FIPS_TABLE = _load_fips_table()
+    return _FIPS_TABLE
+
+
+_FIPS_TABLE: dict | None = None
+
+
+def _load_fips_table() -> dict:
+    # EAS2Text-Remastered ships the table as same-us.json (older releases exposed it
+    # as EAS2Text.__data__, which no longer exists — county search silently found nothing)
     if not EAS2TEXT_AVAILABLE:
         return {}
+    import json
     try:
-        import json
+        from importlib import resources
+        data = json.loads(resources.files("EAS2Text").joinpath("same-us.json").read_text(encoding="utf-8"))
+        return data.get("SAME", {})
+    except Exception:
+        pass
+    try:
         from EAS2Text import EAS2Text as _EAS2Text
-        return json.loads(_EAS2Text.__data__).get("SAME", {})
+        return json.loads(_EAS2Text.__data__).get("SAME", {})   # type: ignore[attr-defined]
     except Exception:
         return {}
 
@@ -182,13 +267,14 @@ def search_fips(query: str, limit: int = 10) -> list:
     ][:limit]
 
 
-def decode_header(same_string: str, tz_offset: int | None = None) -> str:
+def decode_header(same_string: str, tz_name: str = "") -> str:
     """
-    Decode a SAME header to TFT-style human-readable announcement text.
+    Decode a SAME header to TFT-style human-readable announcement text, with times
+    in local time (DST-correct for the alert's issue time).
 
     Args:
         same_string: Full SAME header e.g. 'ZCZC-WXR-TOR-036109+0030-...'
-        tz_offset:   UTC offset integer e.g. -5 for Eastern. None = library default.
+        tz_name:     IANA zone override, e.g. 'America/New_York'. '' = system zone.
 
     Returns:
         Human-readable alert text as the TFT unit would display/speak it.
@@ -199,6 +285,5 @@ def decode_header(same_string: str, tz_offset: int | None = None) -> str:
     if not EAS2TEXT_AVAILABLE:
         raise RuntimeError("EAS2Text not installed — run: pip install EAS2Text-Remastered")
     from EAS2Text import EAS2Text as _EAS2Text
-    if tz_offset is not None:
-        return _EAS2Text(sameData=same_string, mode="TFT", timeZone=tz_offset).EASText
-    return _EAS2Text(sameData=same_string, mode="TFT").EASText
+    return _EAS2Text(sameData=same_string, mode="TFT",
+                     timeZone=utc_offset_hours(same_string, tz_name)).EASText

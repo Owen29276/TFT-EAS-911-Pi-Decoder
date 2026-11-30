@@ -47,7 +47,7 @@ def load_config() -> dict:
         'log_level':      'INFO',
         'tts_speed':      110,
         'tts_pitch':      35,
-        'tz_offset':      None,
+        'timezone':       '',      # blank = system time zone
         'callsign':       'STATION',
         'org':            'EAS',
     }
@@ -62,12 +62,7 @@ def load_config() -> dict:
         cfg['tts_pitch']      = c.getint('tts',     'pitch',     fallback=cfg['tts_pitch'])
         cfg['callsign']       = c.get('station',    'callsign',  fallback=cfg['callsign'])
         cfg['org']            = c.get('station',    'org',       fallback=cfg['org'])
-        raw_tz = c.get('station', 'tz_offset', fallback='')
-        if raw_tz.strip():
-            try:
-                cfg['tz_offset'] = int(raw_tz.strip())
-            except ValueError:
-                pass
+        cfg['timezone']       = c.get('station',    'timezone',  fallback='').strip()
     return cfg
 
 
@@ -337,7 +332,7 @@ class TFTController:
         )
         self.logger.debug(f"Built SAME header: {same}")
 
-        text = decode_header(same, self.config.get('tz_offset'))
+        text = decode_header(same, self.config.get('timezone', ''))
         self.logger.info(f"TTS text: {text}")
 
         self.record_announcement_tts(text)
@@ -494,15 +489,6 @@ def setup_wizard():
     print("             WXR = Weather service | PEP = Primary entry point")
     org = _ask("ORG code", config.get("station", "org", fallback="EAS")).upper()
 
-    # ── Timezone & DST ────────────────────────────────────────────────────
-    print("\n[ Time zone ]")
-    print("  Enter your UTC offset as a signed integer.")
-    print("  Eastern = -5, Central = -6, Mountain = -7, Pacific = -8")
-    tz_offset = _ask("UTC offset (e.g. -5 for Eastern)",
-                     config.get("station", "tz_offset", fallback="-5"))
-    dst = _ask("Daylight saving enabled? (yes/no)",
-               config.get("station", "dst", fallback="yes")).lower()
-
     # ── COM3 PIN ──────────────────────────────────────────────────────────
     print("\n[ COM3 remote control ]")
     print("  This is the PIN set in TFT menu item 19 (PC/DTMF interface).")
@@ -529,7 +515,6 @@ def setup_wizard():
     print(f"  Callsign  : {callsign}")
     print(f"  FIPS      : {fips}")
     print(f"  ORG       : {org}")
-    print(f"  TZ offset : {tz_offset}  DST: {dst}")
     print(f"  COM3 PIN  : {pin}")
     print(f"  Location keys configured: {len(location_keys)}")
     for k, v in location_keys.items():
@@ -547,7 +532,9 @@ def setup_wizard():
     # save_ini edits only these lines, so config.ini keeps its comments.
     save_ini(config_path, {
         "station": {"callsign": callsign, "fips": fips, "org": org,
-                    "tz_offset": tz_offset, "dst": dst},
+                    # Times now follow the system time zone (DST-aware);
+                    # drop the old fixed-offset keys
+                    "tz_offset": "", "dst": ""},
         "control": {"pin": pin},
         "location_keys": {k: f"{v['name']} | {','.join(v['fips'])}"
                           for k, v in location_keys.items()},
@@ -560,8 +547,6 @@ def setup_wizard():
         "callsign":  callsign,
         "fips":      fips,
         "org":       org,
-        "tz_offset": tz_offset,
-        "dst":       dst,
         "location_keys": location_keys,
     }
 
