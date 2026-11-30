@@ -44,6 +44,7 @@ def load_config() -> dict:
         'com3_baud':      9600,
         'com3_pin':       '911',
         'com3_cmd_delay': 0.5,
+        'com3_step_delay': 2.0,   # between the steps of a multi-step command (originate)
         'log_level':      'INFO',
         'tts_speed':      110,
         'tts_pitch':      35,
@@ -57,6 +58,7 @@ def load_config() -> dict:
         cfg['com3_baud']      = c.getint('control', 'baud',      fallback=cfg['com3_baud'])
         cfg['com3_pin']       = c.get('control',    'pin',       fallback=cfg['com3_pin'])
         cfg['com3_cmd_delay'] = c.getfloat('control', 'cmd_delay', fallback=cfg['com3_cmd_delay'])
+        cfg['com3_step_delay'] = c.getfloat('control', 'step_delay', fallback=cfg['com3_step_delay'])
         cfg['log_level']      = c.get('logging',    'log_level', fallback=cfg['log_level'])
         cfg['tts_speed']      = c.getint('tts',     'speed',     fallback=cfg['tts_speed'])
         cfg['tts_pitch']      = c.getint('tts',     'pitch',     fallback=cfg['tts_pitch'])
@@ -147,6 +149,12 @@ class TFTController:
         self.ser    = None
         self.pin    = self.config['com3_pin']
         self.delay  = self.config['com3_cmd_delay']
+        # The TFT changes screens between originate steps; give it time to get there
+        self.step_delay = self.config.get('com3_step_delay', 2.0)
+        # After an announcement recording stops, the TFT replays it and ignores
+        # commands until it's done. Track when that replay ends.
+        self._rec_started: float | None = None
+        self._busy_until = 0.0
         self.logger = logging.getLogger("tft_control")
 
     def connect(self) -> None:
@@ -205,6 +213,11 @@ class TFTController:
     def stop(self) -> None:
         """Stop the current operation (recording, playback, live patch)."""
         self._send('#')
+        if self._rec_started is not None:
+            now = time.monotonic()
+            # The replay lasts as long as the recording did
+            self._busy_until = now + (now - self._rec_started)
+            self._rec_started = None
         self.logger.info("Stop sent")
 
     def reboot(self) -> None:
@@ -225,6 +238,7 @@ class TFTController:
     def record_announcement(self) -> None:
         """Start recording the announcement from CH1. Call stop() when done."""
         self._send(f'*{self.pin}21#')
+        self._rec_started = time.monotonic()
         self.logger.info("Recording announcement from CH1")
 
     def play_announcement(self) -> None:
@@ -255,56 +269,67 @@ class TFTController:
             if event.upper() in _NON_ORIGINATABLE:
                 raise ValueError(f"{event!r} is a national-level event and cannot be locally originated")
             raise ValueError(f"Unknown event code: {event!r}")
+        busy = self._busy_until - time.monotonic()
+        if busy > 0:
+            self.logger.info(f"Waiting {busy + self.step_delay:.1f} s for the TFT to finish "
+                             "replaying the announcement")
+            time.sleep(busy + self.step_delay)
         originate_cmd = '41' if audio == 'p' else '40'
         dtmf_locs = locations.replace(',', '')
-        self._send(f'*{self.pin}{originate_cmd}#')
-        self._send(f'*{code}#')
-        self._send(f'*{dtmf_locs}#')
-        self._send(f'*{duration}#')
-        self.logger.info(f"Originating {event} | locations={locations} | duration={duration} | audio={audio}")
+        steps = [("originate", f'*{self.pin}{originate_cmd}#'), ("event", f'*{code}#'),
+                 ("locations", f'*{dtmf_locs}#'), ("duration", f'*{duration}#')]
+        self.logger.info(f"Originating {event} | locations={locations} | duration={duration} | "
+                         f"audio={audio} | {self.step_delay:g}s between steps")
+        for i, (label, cmd) in enumerate(steps, 1):
+            self._send(cmd)
+            # PIN is masked so the log is safe to share
+            self.logger.info(f"  step {i}/4 {label}: {cmd.replace(self.pin, '*' * len(self.pin), 1)}")
+            if i < len(steps):
+                time.sleep(self.step_delay)
 
-    def record_announcement_tts(self, text: str) -> None:
+    def record_announcement_tts(self, text: str) -> float:
         """
         Generate TTS audio from text using espeak, play it into CH1,
         and record it as the TFT announcement — all in one step.
 
-        Args:
-            text: The announcement text to speak.
+        Returns the announcement's length in seconds. After the recording stops the
+        TFT plays the announcement back and ignores commands until it finishes, so
+        callers that send more commands must wait at least this long.
         """
         speed = self.config['tts_speed']
         pitch = self.config['tts_pitch']
         self.logger.info(f"Recording TTS announcement: {text!r}")
 
-        # Start TFT recording before audio plays
+        # Render the speech first so we know its exact length
+        try:
+            spoken = subprocess.run(
+                ['espeak', '-s', str(speed), '-p', str(pitch), text, '--stdout'],
+                capture_output=True, timeout=60)
+        except FileNotFoundError:
+            raise RuntimeError("espeak not found — run: sudo apt install espeak")
+        if spoken.returncode != 0 or not spoken.stdout:
+            raise RuntimeError(f"espeak failed: {spoken.stderr.decode(errors='ignore').strip()[-300:]}")
+        seconds = wav_seconds(spoken.stdout)
+
+        # Start TFT recording, play the speech into CH1, stop
         self.record_announcement()
         time.sleep(0.3)
-
         try:
-            espeak = subprocess.Popen(
-                ['espeak', '-s', str(speed), '-p', str(pitch), text, '--stdout'],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE
-            )
-            aplay = subprocess.Popen(
-                ['aplay', '-q', '-D', 'default'],
-                stdin=espeak.stdout, stderr=subprocess.PIPE
-            )
-            espeak.stdout.close()   # type: ignore[union-attr]
-            aplay_err = aplay.communicate()[1] or b""
-            espeak_err = espeak.communicate()[1] or b""
-        except FileNotFoundError as e:
+            played = subprocess.run(['aplay', '-q', '-D', 'default'], input=spoken.stdout,
+                                    capture_output=True, timeout=seconds + 30)
+        except FileNotFoundError:
             self.stop()
-            raise RuntimeError(f"{e.filename or 'espeak/aplay'} not found — run: "
-                               "sudo apt install espeak alsa-utils")
-
+            raise RuntimeError("aplay not found — run: sudo apt install alsa-utils")
         time.sleep(0.2)
         self.stop()
+        # We know the exact length, so use it rather than the measured window
+        self._busy_until = time.monotonic() + seconds
         # Don't report success when nothing was played: the TFT would have recorded silence
-        if espeak.returncode != 0:
-            raise RuntimeError(f"espeak failed: {espeak_err.decode(errors='ignore').strip()[-300:]}")
-        if aplay.returncode != 0:
+        if played.returncode != 0:
             raise RuntimeError("Playback to the sound card failed, so the TFT recorded silence: "
-                               f"{aplay_err.decode(errors='ignore').strip()[-300:]}")
-        self.logger.info("TTS announcement played into CH1 and recorded")
+                               f"{played.stderr.decode(errors='ignore').strip()[-300:]}")
+        self.logger.info(f"TTS announcement played into CH1 and recorded ({seconds:.1f} s)")
+        return seconds
 
     def originate_with_tts(self, event: str, locations: str, duration: str) -> str:
         """
@@ -343,8 +368,26 @@ class TFTController:
         self.logger.info(f"TTS text: {text}")
 
         self.record_announcement_tts(text)
+        # originate() waits for the TFT to finish replaying the announcement
         self.originate(event, locations, duration, audio='p')
         return text
+
+
+def wav_seconds(data: bytes) -> float:
+    """Length of a WAV held in memory. espeak --stdout leaves the size fields unset,
+    so fall back to the byte count after the header."""
+    import io
+    import wave
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            rate, width, ch = w.getframerate(), w.getsampwidth(), w.getnchannels()
+            frames = w.getnframes()
+            data_bytes = max(len(data) - 44, 0)
+            if frames <= 0 or frames * width * ch > data_bytes + 4096:
+                frames = data_bytes // (width * ch)
+            return frames / float(rate)
+    except (wave.Error, EOFError, ZeroDivisionError):
+        return max(len(data) - 44, 0) / (22050 * 2)   # espeak default: 22.05 kHz 16-bit mono
 
 
 # =============================

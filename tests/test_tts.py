@@ -1,6 +1,10 @@
-"""TTS announcement must report playback failures instead of 'recorded successfully'."""
+"""TTS announcements: report playback failures, and wait out the TFT's replay."""
 
+import io
+import logging
+import struct
 import sys
+import wave
 from pathlib import Path
 
 import pytest
@@ -9,51 +13,121 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import TFT_Control as C  # noqa: E402
 
 
-class FakeProc:
-    def __init__(self, rc, err=b""):
-        self.returncode, self._err = rc, err
-        self.stdout = self
-    def close(self): pass
-    def communicate(self): return (b"", self._err)
+def wav(seconds: float, rate: int = 22050, streamed: bool = False) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(b"\0\0" * int(rate * seconds))
+    data = bytearray(buf.getvalue())
+    if streamed:   # espeak --stdout can't seek back, so the size fields are bogus
+        data[4:8] = struct.pack("<I", 0xFFFFFFFF)
+        data[40:44] = struct.pack("<I", 0xFFFFFFFF)
+    return bytes(data)
 
 
-def make(monkeypatch, espeak_rc=0, aplay_rc=0, aplay_err=b""):
-    t = C.TFTController(config={**C.load_config(), "com3_pin": "915"})
-    sent = []
+class Done:
+    def __init__(self, rc=0, out=b"", err=b""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+class Clock:
+    """Fake time: sleep() advances monotonic() so waits can be checked exactly."""
+    def __init__(self): self.t, self.sleeps = 1000.0, []
+    def monotonic(self): return self.t
+    def sleep(self, s): self.sleeps.append(s); self.t += s
+
+
+def make(monkeypatch, espeak=None, aplay=None, step_delay=2.0):
+    t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_step_delay": step_delay})
+    sent, runs = [], []
+    clock = Clock()
+    sleeps = clock.sleeps
     monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
-    monkeypatch.setattr(C.time, "sleep", lambda s: None)
-    procs = iter([FakeProc(espeak_rc, b"espeak broke"), FakeProc(aplay_rc, aplay_err)])
-    monkeypatch.setattr(C.subprocess, "Popen", lambda *a, **k: next(procs))
-    return t, sent
+    monkeypatch.setattr(C.time, "sleep", clock.sleep)
+    monkeypatch.setattr(C.time, "monotonic", clock.monotonic)
+    results = iter([espeak or Done(out=wav(4.0)), aplay or Done()])
+    def run(cmd, **kw):
+        runs.append((cmd[0], kw.get("input")))
+        return next(results)
+    monkeypatch.setattr(C.subprocess, "run", run)
+    return t, sent, sleeps, runs
 
 
-def test_tts_success_records_and_stops(monkeypatch):
-    t, sent = make(monkeypatch)
-    t.record_announcement_tts("test")
-    assert sent == ["*91521#", "#"]          # record announcement, then stop
+def test_wav_seconds_handles_normal_and_streamed_headers():
+    assert C.wav_seconds(wav(3.5)) == pytest.approx(3.5, abs=0.01)
+    assert C.wav_seconds(wav(3.5, streamed=True)) == pytest.approx(3.5, abs=0.01)
+    assert C.wav_seconds(b"garbage" * 10) >= 0
+
+
+def test_tts_records_plays_and_returns_length(monkeypatch):
+    t, sent, _, runs = make(monkeypatch)
+    assert t.record_announcement_tts("test") == pytest.approx(4.0, abs=0.01)
+    assert sent == ["*91521#", "#"]                       # record announcement, then stop
+    assert runs[1][0] == "aplay" and runs[1][1] == wav(4.0)   # exactly the rendered speech
 
 
 def test_playback_failure_is_an_error_and_tft_still_stopped(monkeypatch):
-    t, sent = make(monkeypatch, aplay_rc=1, aplay_err=b"ALSA lib conf.c: card is not a string")
+    t, sent, _, _ = make(monkeypatch, aplay=Done(1, err=b"ALSA lib conf.c: card is not a string"))
     with pytest.raises(RuntimeError, match="recorded silence.*card is not a string"):
         t.record_announcement_tts("test")
-    assert sent[-1] == "#"                    # never leave the TFT recording
+    assert sent[-1] == "#"                                # never leave the TFT recording
 
 
-def test_espeak_failure_is_an_error(monkeypatch):
-    t, _ = make(monkeypatch, espeak_rc=1)
+def test_espeak_failure_never_starts_recording(monkeypatch):
+    t, sent, _, _ = make(monkeypatch, espeak=Done(1, err=b"espeak broke"))
     with pytest.raises(RuntimeError, match="espeak failed"):
         t.record_announcement_tts("test")
+    assert sent == []
 
 
-def test_missing_binary(monkeypatch):
+def test_missing_espeak(monkeypatch):
     t = C.TFTController(config={**C.load_config(), "com3_pin": "915"})
-    sent = []
-    monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
-    monkeypatch.setattr(C.time, "sleep", lambda s: None)
+    monkeypatch.setattr(t, "_send", lambda cmd: pytest.fail("sent a command"))
     def nope(*a, **k):
-        raise FileNotFoundError(2, "No such file", "espeak")
-    monkeypatch.setattr(C.subprocess, "Popen", nope)
+        raise FileNotFoundError
+    monkeypatch.setattr(C.subprocess, "run", nope)
     with pytest.raises(RuntimeError, match="espeak not found"):
         t.record_announcement_tts("test")
-    assert sent[-1] == "#"
+
+
+def test_originate_with_tts_waits_for_the_replay(monkeypatch):
+    t, sent, sleeps, _ = make(monkeypatch, espeak=Done(out=wav(9.0)), step_delay=2.0)
+    monkeypatch.setattr(C, "load_location_keys", lambda: {"1": {"name": "Tompkins", "fips": ["036109"]}})
+    monkeypatch.setattr(C, "decode_header", lambda same, tz="": "test announcement")
+    t.originate_with_tts("DMO", "1", "01")
+    i = sent.index("#")                                   # recording stopped here
+    assert sent[i + 1] == "*91541#"                       # then originate with pre-recorded audio
+    assert pytest.approx(11.0, abs=0.01) in sleeps        # 9 s replay + 2 s step gap
+
+
+def test_originate_after_manual_recording_waits_for_replay(monkeypatch):
+    """VoIP / manual: the replay is as long as the recording window was."""
+    t, sent, sleeps, _ = make(monkeypatch, step_delay=2.0)
+    t.record_announcement()
+    C.time.sleep(12.0)                                    # someone talks for 12 s
+    t.stop()
+    sleeps.clear()
+    t.originate("DMO", "1", "01", audio="p")
+    assert sleeps[0] == pytest.approx(14.0, abs=0.01)     # 12 s replay + 2 s gap, before step 1
+    assert sent[-4] == "*91541#"
+
+
+def test_no_wait_once_replay_is_over(monkeypatch):
+    t, sent, sleeps, _ = make(monkeypatch, step_delay=2.0)
+    t.record_announcement(); C.time.sleep(5.0); t.stop()
+    C.time.sleep(30.0)                                    # replay long finished
+    sleeps.clear()
+    t.originate("DMO", "1", "01", audio="n")
+    assert sleeps == [2.0, 2.0, 2.0]                      # only the normal step gaps
+
+
+def test_originate_paces_steps_and_masks_pin_in_log(monkeypatch, caplog):
+    t = C.TFTController(config={**C.load_config(), "com3_pin": "915", "com3_step_delay": 3.0})
+    sent, sleeps = [], []
+    monkeypatch.setattr(t, "_send", lambda cmd: sent.append(cmd))
+    monkeypatch.setattr(C.time, "sleep", lambda s: sleeps.append(s))
+    with caplog.at_level(logging.INFO, logger="tft_control"):
+        t.originate("RWT", "1", "01", audio="n")
+    assert sent == ["*91540#", f"*{C.TFT_EVENTS['RWT']}#", "*1#", "*01#"]
+    assert sleeps == [3.0, 3.0, 3.0]                      # between steps, not after the last
+    assert "915" not in caplog.text and "step 4/4 duration" in caplog.text
