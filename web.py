@@ -33,7 +33,8 @@ logging.getLogger("tft_control").addHandler(_h)
 logging.getLogger("tft_control").setLevel(logging.INFO)
 
 from TFT_Control import TFTController, load_location_keys, AUDIO_TAIL_S
-from eas_utils import build_same_header, decode_header, fips_table, search_fips, parse_location_keys
+from eas_utils import (build_same_header, decode_header, fips_table, search_fips,
+                       parse_location_keys, speech_text)
 
 
 # ── config ─────────────────────────────────────────────────────────────────
@@ -495,7 +496,7 @@ def api_decode():
                              callsign=cfg.get("callsign", "STATION"))
     try:
         text = decode_header(same, cfg.get("timezone", ""))
-        return jsonify({"ok": True, "text": text, "same": same})
+        return jsonify({"ok": True, "text": text, "spoken": speech_text(text), "same": same})
     except RuntimeError as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 

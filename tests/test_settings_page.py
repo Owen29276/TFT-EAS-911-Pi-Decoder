@@ -156,3 +156,30 @@ def test_restart_when_systemctl_missing():
     def boom(*a, **k): raise FileNotFoundError
     r = SP.restart_services(run=boom, kill=lambda *a: pytest.fail("killed"), env={})
     assert r["logger"].startswith("not running")
+
+
+def test_speech_text_reads_naturally():
+    from eas_utils import speech_text
+    raw = ("THE NATIONAL WEATHER SERVICE HAS ISSUED A TORNADO WARNING FOR THE FOLLOWING "
+           "COUNTIES/AREAS: CAYUGA COUNTY NY, CORTLAND COUNTY NY, AND TOMPKINS COUNTY NY AT "
+           "05:15 PM ON NOV 30, 2026 EFFECTIVE UNTIL 06:00 PM. MESSAGE FROM KBGM/NWS.")
+    assert speech_text(raw) == (
+        "The National Weather Service has issued a tornado warning for Cayuga County, "
+        "Cortland County, and Tompkins County, New York. Issued at 5:15 PM on November 30th. "
+        "Effective until 6 PM. Message from K B G M, National Weather Service.")
+
+
+def test_speech_text_mixed_states_midnight_and_callsign():
+    from eas_utils import speech_text
+    raw = ("A PRACTICE/DEMO WARNING HAS BEEN ISSUED FOR THE FOLLOWING COUNTIES/AREAS: "
+           "TOMPKINS COUNTY NY, AND BRADFORD COUNTY PA AT 11:05 PM ON NOV 29, 2026 EFFECTIVE "
+           "UNTIL 12:35 AM ON NOV 30, 2026. MESSAGE FROM KITH_EAS.")
+    assert speech_text(raw) == (
+        "A practice demo warning has been issued for Tompkins County, New York and Bradford "
+        "County, Pennsylvania. Issued at 11:05 PM on November 29th. Effective until 12:35 AM "
+        "on November 30th. Message from K I T H.")
+
+
+def test_speech_text_passes_unknown_text_through():
+    from eas_utils import speech_text
+    assert speech_text("SOMETHING ODD HAPPENED") == "Something odd happened."

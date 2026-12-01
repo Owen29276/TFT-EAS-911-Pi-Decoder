@@ -21,7 +21,8 @@ from pathlib import Path
 
 from settings import CONFIG_PATH, read_config
 from ini_edit import save_ini
-from eas_utils import build_same_header, decode_header, fips_table, search_fips, parse_location_keys
+from eas_utils import (build_same_header, decode_header, fips_table, search_fips,
+                       parse_location_keys, speech_text)
 
 try:
     import serial
@@ -48,6 +49,11 @@ def load_config() -> dict:
         'log_level':      'INFO',
         'tts_speed':      110,
         'tts_pitch':      35,
+        # 'auto' = Piper (natural neural voice) when installed, else espeak.
+        # Install Piper with: bash tools/install_piper.sh
+        'tts_engine':     'auto',
+        'tts_voice':      'voices/en_US-lessac-medium.onnx',
+        'tts_piper_length_scale': 1.1,   # >1 = slower, clearer
         'timezone':       '',      # blank = system time zone
         'callsign':       'STATION',
         'org':            'EAS',
@@ -62,6 +68,10 @@ def load_config() -> dict:
         cfg['log_level']      = c.get('logging',    'log_level', fallback=cfg['log_level'])
         cfg['tts_speed']      = c.getint('tts',     'speed',     fallback=cfg['tts_speed'])
         cfg['tts_pitch']      = c.getint('tts',     'pitch',     fallback=cfg['tts_pitch'])
+        cfg['tts_engine']     = c.get('tts', 'engine', fallback=cfg['tts_engine']).strip().lower()
+        cfg['tts_voice']      = c.get('tts', 'voice',  fallback=cfg['tts_voice']).strip()
+        cfg['tts_piper_length_scale'] = c.getfloat('tts', 'piper_length_scale',
+                                                   fallback=cfg['tts_piper_length_scale'])
         cfg['callsign']       = c.get('station',    'callsign',  fallback=cfg['callsign'])
         cfg['org']            = c.get('station',    'org',       fallback=cfg['org'])
         cfg['timezone']       = c.get('station',    'timezone',  fallback='').strip()
@@ -322,6 +332,49 @@ class TFTController:
                          f"audio={audio} | sent {cmd.replace(self.pin, '*' * len(self.pin), 1)} | "
                          f"TFT replied {reply!r}")
 
+    def _piper_model(self) -> Path | None:
+        """The Piper voice to use, or None for espeak."""
+        engine = self.config.get('tts_engine', 'auto')
+        if engine == 'espeak':
+            return None
+        model = Path(self.config.get('tts_voice', ''))
+        if not model.is_absolute():
+            model = Path(__file__).resolve().parent / model
+        import importlib.util
+        if importlib.util.find_spec("piper") and model.is_file():
+            return model
+        if engine == 'piper':
+            raise RuntimeError(f"Piper voice not available ({model}) — run: bash tools/install_piper.sh")
+        return None
+
+    def _render_speech(self, text: str) -> "subprocess.CompletedProcess":
+        """Speak `text` to WAV bytes (in .stdout) with Piper if installed, else espeak."""
+        model = self._piper_model()
+        if model is not None:
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".wav") as out:
+                r = subprocess.run(
+                    [sys.executable, '-m', 'piper', '-m', str(model), '-f', out.name,
+                     '--length-scale', str(self.config.get('tts_piper_length_scale', 1.1)),
+                     '--sentence-silence', '0.4'],
+                    input=text.encode(), capture_output=True, timeout=120)
+                if r.returncode == 0:
+                    r.stdout = open(out.name, 'rb').read()
+            if r.returncode != 0 or not r.stdout:
+                raise RuntimeError(f"piper failed: {r.stderr.decode(errors='ignore').strip()[-300:]}")
+            self.logger.info(f"TTS voice: Piper ({model.stem})")
+            return r
+        try:
+            r = subprocess.run(
+                ['espeak', '-s', str(self.config['tts_speed']), '-p', str(self.config['tts_pitch']),
+                 text, '--stdout'],
+                capture_output=True, timeout=60)
+        except FileNotFoundError:
+            raise RuntimeError("espeak not found — run: sudo apt install espeak")
+        if r.returncode != 0 or not r.stdout:
+            raise RuntimeError(f"espeak failed: {r.stderr.decode(errors='ignore').strip()[-300:]}")
+        return r
+
     def record_announcement_tts(self, text: str) -> float:
         """
         Generate TTS audio from text using espeak, play it into CH1,
@@ -331,19 +384,10 @@ class TFTController:
         TFT plays the announcement back and ignores commands until it finishes, so
         callers that send more commands must wait at least this long.
         """
-        speed = self.config['tts_speed']
-        pitch = self.config['tts_pitch']
         self.logger.info(f"Recording TTS announcement: {text!r}")
 
         # Render the speech first so we know its exact length
-        try:
-            spoken = subprocess.run(
-                ['espeak', '-s', str(speed), '-p', str(pitch), text, '--stdout'],
-                capture_output=True, timeout=60)
-        except FileNotFoundError:
-            raise RuntimeError("espeak not found — run: sudo apt install espeak")
-        if spoken.returncode != 0 or not spoken.stdout:
-            raise RuntimeError(f"espeak failed: {spoken.stderr.decode(errors='ignore').strip()[-300:]}")
+        spoken = self._render_speech(text)
         seconds = wav_seconds(spoken.stdout)
 
         # Start TFT recording, play the speech into CH1, stop.
@@ -402,7 +446,7 @@ class TFTController:
         )
         self.logger.debug(f"Built SAME header: {same}")
 
-        text = decode_header(same, self.config.get('timezone', ''))
+        text = speech_text(decode_header(same, self.config.get('timezone', '')))
         self.logger.info(f"TTS text: {text}")
 
         self.record_announcement_tts(text)

@@ -234,7 +234,7 @@ async function previewAnnouncement() {
   if (!event || !locs) { toast('Select an event and location key(s) to preview', false); return; }
   const r = await post('/api/decode', {event, locations:locs, duration:dur});
   const el = document.getElementById('orig-preview-text');
-  if (r.ok && el) { el.textContent = r.text; el.style.display = 'block'; }
+  if (r.ok && el) { el.textContent = r.spoken || r.text; el.style.display = 'block'; }   // what the voice will say
   else toast(r.error || 'Preview failed', false);
 }
 

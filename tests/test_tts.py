@@ -145,3 +145,32 @@ def test_location_keys_to_dtmf(given, want):
 def test_location_keys_rejected(bad):
     with pytest.raises(ValueError):
         C.dtmf_location_keys(bad)
+
+
+def test_espeak_used_when_piper_absent(monkeypatch):
+    t, sent, sleeps, runs = make(monkeypatch)
+    monkeypatch.setattr(t, "_piper_model", lambda: None)
+    t.record_announcement_tts("test")
+    assert runs[0][0] == "espeak"
+
+
+def test_piper_used_when_installed(monkeypatch, tmp_path):
+    t, sent, sleeps, runs = make(monkeypatch)
+    model = tmp_path / "v.onnx"; model.write_bytes(b"x")
+    monkeypatch.setattr(t, "_piper_model", lambda: model)
+    def run(cmd, **kw):
+        runs.append((cmd, kw.get("input")))
+        if "piper" in cmd:
+            open(cmd[cmd.index("-f") + 1], "wb").write(wav(3.0))
+        return Done()
+    monkeypatch.setattr(C.subprocess, "run", run)
+    assert t.record_announcement_tts("hello") == pytest.approx(3.0, abs=0.01)
+    assert runs[0][0][1:3] == ["-m", "piper"] and runs[0][1] == b"hello"
+    assert runs[1][0][0] == "aplay" and runs[1][1] == wav(3.0)
+
+
+def test_engine_piper_without_voice_is_a_clear_error(monkeypatch, tmp_path):
+    t = C.TFTController(config={**C.load_config(), "tts_engine": "piper",
+                                "tts_voice": str(tmp_path / "missing.onnx")})
+    with pytest.raises(RuntimeError, match="install_piper"):
+        t._piper_model()

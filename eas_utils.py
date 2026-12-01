@@ -287,3 +287,121 @@ def decode_header(same_string: str, tz_name: str = "") -> str:
     from EAS2Text import EAS2Text as _EAS2Text
     return _EAS2Text(sameData=same_string, mode="TFT",
                      timeZone=utc_offset_hours(same_string, tz_name)).EASText
+
+
+# ── Spoken version of the decoded text (TTS) ───────────────────────────────
+
+_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "DC": "the District of Columbia",
+    "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois",
+    "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana",
+    "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
+    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+    "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin",
+    "WY": "Wyoming", "PR": "Puerto Rico", "VI": "the U.S. Virgin Islands", "GU": "Guam",
+    "AS": "American Samoa", "MP": "the Northern Mariana Islands",
+}
+_MONTHS = {"JAN": "January", "FEB": "February", "MAR": "March", "APR": "April", "MAY": "May",
+           "JUN": "June", "JUL": "July", "AUG": "August", "SEP": "September",
+           "OCT": "October", "NOV": "November", "DEC": "December"}
+_SENDER_WORDS = {"NWS": "National Weather Service", "WHITEHSE": "the White House",
+                 "FEMA": "FEMA", "PEP": "the Primary Entry Point system"}
+_AREA_WORDS = r"COUNTY|PARISH|BOROUGH|CITY|CENSUS AREA|MUNICIPALITY|MUNICIPIO|DISTRICT"
+_AREA_RE = re.compile(rf"([A-Z][A-Z .'\-]*? (?:{_AREA_WORDS})) ([A-Z]{{2}})\b")
+_TIME_RE = re.compile(r"\b(\d{2}):(\d{2}) (AM|PM)\b")
+
+
+def _spoken_time(m: "re.Match") -> str:
+    h, mm, ap = int(m.group(1)), m.group(2), m.group(3)
+    return f"{h} {ap}" if mm == "00" else f"{h}:{mm} {ap}"
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _spell(token: str) -> str:
+    """Call signs are read letter by letter: 'KBGM' -> 'K B G M'."""
+    return " ".join(token)
+
+
+def _spoken_sender(sender: str) -> str:
+    parts = [p for p in re.split(r"[/_\-\s]+", sender.strip()) if p]
+    if len(parts) > 1:                       # 'KITH_EAS' -> just the call sign
+        parts = [p for p in parts if p != "EAS"] or parts
+    out = []
+    for p in parts:
+        if p in _SENDER_WORDS:
+            out.append(_SENDER_WORDS[p])
+        elif re.fullmatch(r"[A-Z0-9]{1,8}", p):
+            out.append(_spell(p))
+        else:
+            out.append(p.title())
+    return ", ".join(out)
+
+
+def _title(words: str) -> str:
+    return " ".join(w if w in ("of", "and") else w.capitalize() for w in words.lower().split())
+
+
+def speech_text(text: str) -> str:
+    """Rewrite EAS2Text's all-caps display text into something a TTS voice reads
+    clearly: state names instead of postal codes, the state said once for a list of
+    counties, '5:15 PM' instead of '05:15 PM', full month names, call signs spelled
+    out, slashes removed, and sentence breaks the voice pauses on.
+
+    Text it doesn't recognise passes through (lower-cased), never dropped."""
+    t = " ".join(text.split())
+
+    # Sender: 'MESSAGE FROM KBGM/NWS.' -> 'Message from K B G M, National Weather Service.'
+    sender = ""
+    m = re.search(r"\s*MESSAGE FROM (.+?)\.?\s*$", t)
+    if m:
+        sender = _spoken_sender(m.group(1))
+        t = t[:m.start()]
+
+    # When: '... AT 05:15 PM ON NOV 30, 2026 EFFECTIVE UNTIL 06:00 PM.'
+    when = ""
+    # (past midnight the end gets its own date: '... UNTIL 12:35 AM ON NOV 30, 2026.')
+    m = re.search(r"\s+AT (\d{2}:\d{2} [AP]M) ON ([A-Z]{3}) (\d{1,2}), \d{4} EFFECTIVE UNTIL "
+                  r"(\d{2}:\d{2} [AP]M)(?: ON ([A-Z]{3}) (\d{1,2}), \d{4})?\.?", t)
+    if m:
+        def day(mon, d):
+            return f"{_MONTHS.get(mon, mon.title())} {_ordinal(int(d))}"
+        start = _TIME_RE.sub(_spoken_time, m.group(1))
+        until = _TIME_RE.sub(_spoken_time, m.group(4))
+        if m.group(5):
+            until += f" on {day(m.group(5), m.group(6))}"
+        when = f"Issued at {start} on {day(m.group(2), m.group(3))}. Effective until {until}."
+        t = t[:m.start()] + t[m.end():]
+
+    # Where: 'CAYUGA COUNTY NY, ... AND TOMPKINS COUNTY NY'
+    states = _AREA_RE.findall(t)
+    if len(states) == 2:                     # 'A COUNTY NY, AND B COUNTY NY' -> 'A and B'
+        t = t.replace(", AND ", " AND ", 1)
+    if states and len({s for _, s in states}) == 1 and states[0][1] in _STATES:
+        last = list(_AREA_RE.finditer(t))[-1]
+        t = _AREA_RE.sub(lambda mm: _title(mm.group(1)), t)
+        # the state, once, after the last area
+        name = _title(last.group(1))
+        idx = t.rfind(name)
+        t = t[:idx + len(name)] + ", " + _STATES[states[0][1]] + t[idx + len(name):]
+    else:
+        t = _AREA_RE.sub(lambda mm: f"{_title(mm.group(1))}, {_STATES.get(mm.group(2), mm.group(2))}", t)
+    t = re.sub(r"STATE OF ([A-Z ]+)", lambda mm: "the state of " + _title(mm.group(1)), t)
+    t = t.replace("ALL OF THE UNITED STATES", "all of the United States")
+    t = t.replace("NATIONAL WEATHER SERVICE", "National Weather Service")
+    t = t.replace(" FOR THE FOLLOWING COUNTIES/AREAS:", " for")
+    t = t.replace("/", " ")
+
+    # Everything still in caps becomes ordinary words so no voice spells it out
+    t = re.sub(r"\b[A-Z][A-Z'\-]*\b", lambda mm: mm.group(0).lower(), t).strip(" .")
+    t = t[:1].upper() + t[1:] + "."
+    parts = [t] + ([when] if when else []) + ([f"Message from {sender}."] if sender else [])
+    return " ".join(parts)
